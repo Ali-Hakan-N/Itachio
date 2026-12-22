@@ -29,6 +29,7 @@ function teamHistoryOf(games) {
 const PRE_GAME_PHASES = new Set(['None', 'Lobby', 'Matchmaking', 'ReadyCheck']);
 // The draft stays on screen while the game is played and goes when it is over
 const AFTER_GAME_PHASES = new Set(['WaitingForStats', 'PreEndOfGame', 'EndOfGame']);
+const SWAP_ACTIONS = new Set(['request', 'accept', 'decline', 'cancel']);
 const MODEL_CHECK_MS = 10 * 60 * 1000; // how often to look for a newer model
 const SITUATIONAL_MIN = 0.01; // win chance an item must add against this enemy team
 const SITUATIONAL_COUNT = 3;
@@ -498,6 +499,15 @@ class AppCore extends EventEmitter {
     const actionId = kind === 'ban' ? this.state.draft?.myBanActionId : this.state.draft?.myPickActionId;
     if (!actionId) throw new Error(kind === 'ban' ? 'No ban to set right now' : 'No pick to set right now');
     await this.lcu.request('PATCH', `/lol-champ-select/v1/session/actions/${actionId}`, { championId });
+  }
+
+  // Pick order swaps with a teammate (ids from session.pickOrderSwaps). The UI decides
+  // which swap Itachio's pick order asks for; the teammate's client answers it.
+  async pickOrderSwap(swapId, action) {
+    if (!SWAP_ACTIONS.has(action)) throw new Error(`Unknown swap action: ${action}`);
+    const id = Number(swapId);
+    if (!this.state.draft?.pickOrderSwaps?.some((s) => s.id === id)) throw new Error('No such pick order swap');
+    await this.lcu.request('POST', `/lol-champ-select/v1/session/pick-order-swaps/${id}/${action}`);
   }
 
   // Pickable champions do not change during champ select; fetched once per session.

@@ -117,3 +117,17 @@ test('exposes future simultaneous ally picks before their turn becomes active', 
   assert.equal(draft.turn, null);
   assert.deepEqual(draft.allyPickGroups, [[0, 1]]);
 });
+
+test('pick order swaps are read from the session', () => {
+  const raw = buildSession(0);
+  raw.pickOrderSwaps = [
+    { id: 4, cellId: 1, state: 'AVAILABLE' },
+    { id: 5, cellId: 3, state: 'RECEIVED' },
+    { id: 'x', cellId: 2, state: 'AVAILABLE' },
+  ];
+  assert.deepEqual(normalizeSession(raw).pickOrderSwaps, [
+    { id: 4, cellId: 1, state: 'AVAILABLE' },
+    { id: 5, cellId: 3, state: 'RECEIVED' },
+  ]);
+  assert.deepEqual(normalizeSession(buildSession(0)).pickOrderSwaps, []);
+});

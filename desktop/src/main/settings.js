@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const KEYS = ['autoRunes', 'autoSpells', 'autoItems', 'openAtLogin'];
+const KEYS = ['autoRunes', 'autoSpells', 'autoItems', 'autoSwap', 'openAtLogin'];
 
 function createSettings(file) {
   const load = () => {

@@ -368,3 +368,21 @@ test('situational items: picked from the champion\'s choices by what they add ag
   assert.deepEqual(situationalItems(build, [20, 21, 20, 21, 20], sit).map((x) => x.id), [3075]);
   assert.deepEqual(situationalItems(build, [20], null), []);
 });
+
+test('pick order swap: posts the action for a swap of this session only', async () => {
+  const lcu = new (require('node:events').EventEmitter)();
+  lcu.get = async () => null;
+  const requests = [];
+  lcu.request = async (method, uri) => requests.push([method, uri]);
+  const core = new AppCore({ lcu, data: fakeData(), log: { error: () => {} } });
+  await core.loadUserData();
+  const { buildSession } = require('./mock-lcu');
+  const raw = buildSession(0);
+  raw.pickOrderSwaps = [{ id: 4, cellId: 1, state: 'AVAILABLE' }];
+  lcu.emit('event', { uri: '/lol-champ-select/v1/session', data: raw, eventType: 'Update' });
+  await core.pickOrderSwap(4, 'request');
+  assert.deepEqual(requests, [['POST', '/lol-champ-select/v1/session/pick-order-swaps/4/request']]);
+  await assert.rejects(core.pickOrderSwap(9, 'accept'), /No such/);
+  await assert.rejects(core.pickOrderSwap(4, 'delete'), /Unknown/);
+  assert.equal(requests.length, 1);
+});

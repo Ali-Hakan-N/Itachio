@@ -144,6 +144,9 @@ async function boot() {
   const init = await run(api.init());
   appVersion = init.version || '';
   renderVersion();
+  api.getSettings().then((res) => {
+    if (res?.ok) appSettings = res.data || {};
+  });
   api.getUpdate().then((res) => {
     if (res.ok && res.data) {
       updateState = res.data;
@@ -205,6 +208,8 @@ api.onState((partial) => {
   renderStatus();
   // Keep focus while typing on the pool screen: re-render only the affected parts
   if (roleSave.want && S.me) applyLocalRoles(roleSave.want);
+  // Swaps follow the draft on any page, even with the window hidden
+  if (('draft' in partial || 'model' in partial) && S.me) autoSwapPickOrder();
   if (screen !== 'main') return;
   if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'lastGame'].some((k) => k in partial)) renderMain();
   if (tab === 'team' && ('members' in partial || 'pools' in partial || 'team' in partial || 'me' in partial)) renderMain();
@@ -755,7 +760,9 @@ function stabilizedPickOrder(d, rated, plan, lockedChanged) {
       const gameId = d.gameId;
       pickOrderUi.timer = setTimeout(() => {
         pickOrderUi.timer = null;
-        if (pickOrderUi.gameId === gameId && screen === 'main') renderMain();
+        if (pickOrderUi.gameId !== gameId) return;
+        if (screen === 'main') renderMain();
+        autoSwapPickOrder();
       }, PICK_ORDER_STABILITY_MS);
     }
   }
@@ -763,10 +770,12 @@ function stabilizedPickOrder(d, rated, plan, lockedChanged) {
   return pickOrderUi.order.map((cellId) => byCell.get(cellId)).filter(Boolean);
 }
 
-function pickOrderHtml(d, blocked) {
+// The suggested pick order and the trades it asks for: { suggested, trades }, or null when
+// fewer than two teammates are left to pick
+function pickOrderState(d) {
   const byCell = new Map(d.ally.map((p) => [p.cellId, p]));
   const remaining = (d.allyPickOrder || []).map((c) => byCell.get(c)).filter((p) => p && !p.locked && p.position);
-  if (remaining.length < 2) return '';
+  if (remaining.length < 2) return null;
   if (pickOrderUi.gameId !== d.gameId) {
     clearTimeout(pickOrderUi.timer);
     Object.assign(pickOrderUi, { gameId: d.gameId, order: null, pending: null, pendingKey: null, timer: null, lockedSignature: null });
@@ -775,7 +784,6 @@ function pickOrderHtml(d, blocked) {
   const lockedSignature = [...d.ally, ...d.enemy].filter((p) => p.locked && p.championId).map((p) => `${p.cellId}:${p.championId}`).join(',');
   const lockedChanged = pickOrderUi.lockedSignature !== null && pickOrderUi.lockedSignature !== lockedSignature;
   pickOrderUi.lockedSignature = lockedSignature;
-  const nameOf = (p) => (p.isLocal ? S.me?.nickname : memberByPuuid(p.puuid)?.nickname) || ROLE_NAME[p.position];
   const rated = remaining.map((p) => {
     const playerId = p.isLocal ? S.me?.id : memberByPuuid(p.puuid)?.id;
     // A teammate's hover is shown, but does not move the order
@@ -786,12 +794,89 @@ function pickOrderHtml(d, blocked) {
   const plan = Engine.planPickOrder({ model: S.model, remaining: rated, enemyPicks, sequence: d.pickSequence || [], lockedAllies });
   const suggested = stabilizedPickOrder(d, rated, plan, lockedChanged);
   const trades = Engine.pickOrderTrades(rated, suggested, d.allyPickGroups || []);
+  return { suggested, trades };
+}
+
+const playerNameOf = (p) => (p.isLocal ? S.me?.nickname : memberByPuuid(p.puuid)?.nickname) || ROLE_NAME[p.position];
+
+function pickOrderHtml(d) {
+  const state = pickOrderState(d);
+  if (!state) return '';
+  const { suggested, trades } = state;
+  const nameOf = playerNameOf;
   return `
     <div class="pick-order">
       <h3 class="sub" title="Ordered by role and enemy locks; hovers do not change it">Pick Order</h3>
       <ol>${suggested.map((r) => `<li title="${esc(ROLE_NAME[r.p.position])}">${roleGlyph(r.p.position)}${r.championId ? champImg(r.championId, 's') : ''}<b>${esc(nameOf(r.p))}</b></li>`).join('')}</ol>
       ${trades.slice(0, 2).map(([a, b]) => `<p class="trade" title="Suggested pick trade"><b>${esc(nameOf(a))}</b>${icon('swap')}<b>${esc(nameOf(b))}</b></p>`).join('')}
     </div>`;
+}
+
+// ---------- Pick order swaps ----------
+// With the auto swap option on, Itachio asks the teammate the suggested order trades with
+// for a pick order swap, and accepts a swap a teammate asks for when its own suggested
+// order wants that same trade. Two players with the option swap on their own; a teammate
+// without Itachio gets an ordinary request in the client. A request goes once per pick
+// order, so a declined one is not repeated, and a swap the plan does not want is left to
+// the player.
+const SWAP_DELAY_MS = { earlier: 1200, later: 3500 }; // the earlier picker asks first, so two Itachios rarely ask each other at once
+let appSettings = {};
+const swapUi = { gameId: null, asked: new Set(), answered: new Set(), timer: null, waitKey: null, readyKey: null };
+
+function resetSwapTimer() {
+  clearTimeout(swapUi.timer);
+  Object.assign(swapUi, { timer: null, waitKey: null, readyKey: null });
+}
+
+function autoSwapPickOrder() {
+  const d = S?.draft;
+  if (swapUi.gameId !== (d?.gameId ?? null)) {
+    resetSwapTimer();
+    Object.assign(swapUi, { gameId: d?.gameId ?? null, asked: new Set(), answered: new Set() });
+  }
+  const swaps = d?.pickOrderSwaps || [];
+  if (!appSettings.autoSwap || !d?.gameId || !swaps.length) return resetSwapTimer();
+  const trade = pickOrderState(d)?.trades.find(([a, b]) => a.isLocal || b.isLocal);
+  const partner = trade ? (trade[0].isLocal ? trade[1] : trade[0]) : null;
+  const order = (d.allyPickOrder || []).join(',');
+
+  const incoming = swaps.find((s) => s.state === 'RECEIVED');
+  if (incoming) {
+    resetSwapTimer();
+    const key = `${incoming.id}|${order}`;
+    if (partner?.cellId === incoming.cellId && !swapUi.answered.has(key)) {
+      swapUi.answered.add(key);
+      sendSwap(incoming.id, 'accept', `Pick order swapped with ${playerNameOf(partner)}`);
+    }
+    return;
+  }
+
+  const target = partner && swaps.find((s) => s.cellId === partner.cellId && s.state === 'AVAILABLE');
+  const key = target ? `${partner.cellId}|${order}` : null;
+  // Only a settled order is acted on, and only one swap at a time
+  if (!key || pickOrderUi.pending || swapUi.asked.has(key) || swaps.some((s) => s.state === 'SENT')) return resetSwapTimer();
+  if (swapUi.readyKey === key) {
+    resetSwapTimer();
+    swapUi.asked.add(key);
+    return sendSwap(target.id, 'request', `Pick order swap asked of ${playerNameOf(partner)}`);
+  }
+  if (swapUi.waitKey === key) return;
+  resetSwapTimer();
+  const cells = d.allyPickOrder || [];
+  const earlier = cells.indexOf(d.localCellId) < cells.indexOf(partner.cellId);
+  swapUi.waitKey = key;
+  swapUi.timer = setTimeout(() => {
+    swapUi.timer = null;
+    swapUi.waitKey = null;
+    swapUi.readyKey = key;
+    autoSwapPickOrder(); // asks only if the same swap is still wanted and possible
+  }, earlier ? SWAP_DELAY_MS.earlier : SWAP_DELAY_MS.later);
+}
+
+async function sendSwap(id, action, done) {
+  const res = await api.pickOrderSwap(id, action);
+  if (res?.ok) toast(done);
+  else toast(`Pick order swap: ${res?.error || 'failed'}`, 'error');
 }
 
 // The game plan once every champion is locked (it stays through the game). Every number is
@@ -1796,6 +1881,7 @@ const OPTION_TABS = [
     ['autoRunes', 'Auto-apply runes', 'Rune page sent to the client when all picks are locked'],
     ['autoSpells', 'Auto-apply summoner spells', 'Sent when all picks are locked; Flash keeps its key'],
     ['autoItems', 'Auto-apply item set', 'Item set sent to the client when all picks are locked'],
+    ['autoSwap', 'Auto pick order swap', 'Asks for the swap the suggested pick order wants, and accepts one that matches it. Two players with this on swap by themselves'],
   ]],
 ];
 ICONS.seal = '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 8 5.5M12 21a9 9 0 0 1-8-5.5M3.5 9.5A9 9 0 0 1 12 3"/><circle cx="12" cy="12" r="2.4"/>';
@@ -1815,6 +1901,8 @@ async function openOptions() {
       const res = await api.setSettings({ [key]: wanted });
       if (!res?.ok) throw new Error(res?.error || 'Could not save');
       Object.assign(settings, res.data);
+      appSettings = { ...res.data };
+      if (key === 'autoSwap') autoSwapPickOrder();
       toggle.setAttribute('aria-checked', String(!!settings[key]));
     } catch (e) {
       toggle.setAttribute('aria-checked', String(!wanted));

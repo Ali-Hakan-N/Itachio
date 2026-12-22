@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('api', {
   getSettings: call('settings:get'),
   setSettings: call('settings:set'),
   hoverChampion: call('draft:hover'),
+  pickOrderSwap: call('draft:swap'),
   getUpdate: call('update:get'),
   installUpdate: call('update:install'),
   onUpdate: (cb) => ipcRenderer.on('update', (_e, state) => cb(state)),

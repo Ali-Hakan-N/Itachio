@@ -84,7 +84,7 @@ const fileLog = {
   info: (...args) => writeLog('INFO', args),
 };
 
-// Options, kept on this computer: { autoRunes, autoSpells, autoItems, openAtLogin } (settings.js).
+// Options, kept on this computer: { autoRunes, autoSpells, autoItems, autoSwap, openAtLogin } (settings.js).
 // Spells used to come with autoRunes; until autoSpells is saved it follows autoRunes.
 const settings = createSettings(path.join(app.getPath('userData'), 'settings.json'));
 const loadSettings = settings.load;
@@ -93,6 +93,7 @@ function settingsView(saved) {
     autoRunes: !!saved.autoRunes,
     autoSpells: !!(saved.autoSpells ?? saved.autoRunes),
     autoItems: !!saved.autoItems,
+    autoSwap: !!saved.autoSwap,
     openAtLogin: saved.openAtLogin ?? app.getLoginItemSettings().openAtLogin,
   };
 }
@@ -329,6 +330,17 @@ app.whenReady().then(async () => {
       focusClient(core.lcu);
     } catch (err) {
       fileLog.error('hover', what, championId, err);
+      throw err;
+    }
+  });
+
+  // Pick order swap with a teammate: request, accept, decline or cancel (the UI decides when)
+  handle('draft:swap', async (swapId, action) => {
+    try {
+      await core.pickOrderSwap(swapId, action);
+      fileLog.info('pick order swap', action, swapId, 'ok');
+    } catch (err) {
+      fileLog.error('pick order swap', action, swapId, err);
       throw err;
     }
   });

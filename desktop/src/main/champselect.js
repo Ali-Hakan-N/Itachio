@@ -11,7 +11,7 @@ function flatActions(session) {
  * @returns {{
  *   gameId: number|null, ourSide: 'blue'|'red', phase: string, endsAt: number|null,
  *   localCellId: number, isOurTurn: boolean, myPickActionId: number|null, myBanActionId: number|null,
- *   banHoverId: number, allyPickOrder: number[], allyPickGroups: number[][], turn: null|{side:'ally'|'enemy', kind:'ban'|'pick', cellIds:number[]},
+ *   banHoverId: number, pickOrderSwaps: Array<{id:number, cellId:number, state:string}>, allyPickOrder: number[], allyPickGroups: number[][], turn: null|{side:'ally'|'enemy', kind:'ban'|'pick', cellIds:number[]},
  *   ally: Array<{cellId:number, championId:number, hoverId:number, locked:boolean, position:string, puuid:string, isLocal:boolean}>,
  *   enemy: Array<{cellId:number, championId:number, locked:boolean, position:string}>,
  *   allyBans: number[], enemyBans: number[],
@@ -117,6 +117,10 @@ function normalizeSession(session, now = Date.now()) {
     allyPickGroups,
     pickSequence,
     banHoverId: myBan && myBan.championId > 0 ? myBan.championId : 0,
+    // Pick order swaps with each teammate; state: AVAILABLE, SENT, RECEIVED, BUSY, ...
+    pickOrderSwaps: (session.pickOrderSwaps || [])
+      .filter((s) => s && Number.isInteger(s.id) && Number.isInteger(s.cellId))
+      .map((s) => ({ id: s.id, cellId: s.cellId, state: String(s.state || '') })),
     turn,
     ally,
     enemy,
