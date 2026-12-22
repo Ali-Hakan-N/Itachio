@@ -174,22 +174,40 @@ function pickRunes(games, meta = null) {
   return { primary, sub, perks: [keystone, slot(2), slot(3), slot(4), ...pair, ...shards] };
 }
 
-/** Sorts items by the order players buy them: mean place among completed items, else by price */
+/**
+ * Sorts items by the order players buy them. For every pair of items, the share of games
+ * with both (first purchases of items the player ended with, boots always) where one came
+ * before the other; it starts from ORDER_MIN games of the price order (the cheaper one
+ * first), so a pair seldom seen together falls back to price on its own instead of the
+ * whole list. An item's place is its summed chance of coming after each of the others.
+ */
 function orderBy(games, { completed, boots, cost }) {
-  const places = new Map();
+  const firsts = [];
   for (const g of games) {
     if (!g.order) continue;
-    g.order.filter((id) => completed.has(id) || boots.has(id)).forEach((id, i) => {
-      const p = places.get(id) || [0, 0];
-      p[0] += i;
-      p[1]++;
-      places.set(id, p);
+    const finals = new Set(g.gear.slice(GEAR.items, GEAR.items + 6));
+    const at = new Map();
+    g.order.forEach((id, i) => {
+      if (at.has(id)) return;
+      if (boots.has(id) || (completed.has(id) && finals.has(id))) at.set(id, i);
     });
+    if (at.size > 1) firsts.push(at);
   }
-  const mean = (id) => (places.get(id)?.[1] >= ORDER_MIN ? places.get(id)[0] / places.get(id)[1] : null);
+  const price = (id) => cost?.[id] || 0;
   return (ids) => {
-    if (ids.every((id) => mean(id) !== null)) return [...ids].sort((a, b) => mean(a) - mean(b));
-    return cost ? [...ids].sort((a, b) => (cost[a] || 0) - (cost[b] || 0)) : ids;
+    const after = (a, b) => {
+      let n = 0;
+      let later = 0;
+      for (const at of firsts) {
+        if (!at.has(a) || !at.has(b)) continue;
+        n++;
+        if (at.get(a) > at.get(b)) later++;
+      }
+      const prior = price(a) > price(b) ? 0.65 : price(a) < price(b) ? 0.35 : 0.5;
+      return (later + ORDER_MIN * prior) / (n + ORDER_MIN);
+    };
+    const key = new Map(ids.map((a) => [a, ids.reduce((sum, b) => sum + (a === b ? 0 : after(a, b)), 0)]));
+    return [...ids].sort((a, b) => key.get(a) - key.get(b) || price(a) - price(b));
   };
 }
 

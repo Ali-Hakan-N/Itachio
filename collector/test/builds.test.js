@@ -160,3 +160,14 @@ test('build data: a stored match gets its starting items by participant id', () 
   assert.deepEqual(row.sb, [null, [1039], null, null, null]);
   assert.deepEqual(row.sr, [null, null, null, [1055], null]);
 });
+
+test('builds: an item with few timelines does not put the whole core in price order', () => {
+  // Everyone builds 3036 (expensive) before 3031 before 3072 (cheap); 6672 shows up in a few
+  // timelines only, sold items and repeat purchases do not move anything
+  const cost = { 3031: 3400, 3072: 3000, 3036: 3500, 6672: 3300, 3006: 1100 };
+  const ms = matches(200, (i) => ({ gear: gear(8010, [3036, 3031, 3072, i < 5 ? 6672 : 0, 0, 0]), win: i % 2 }));
+  ms.forEach((m, i) => (m.ob = [[3006, 3036, 6672, 3031, 3036, 3072], null, null, null, null].map((o, k) => (k === 0 && i >= 5 ? o.filter((id) => id !== 6672) : o))));
+  const { rows } = analyzeBuilds(ms, { ...facts, cost });
+  const any = rows.find((r) => r.champion_id === 1 && r.bucket === 'any');
+  assert.deepEqual(any.items.core, [3036, 3031, 3072]);
+});
