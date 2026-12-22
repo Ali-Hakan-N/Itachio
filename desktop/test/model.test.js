@@ -623,12 +623,13 @@ test('lane penalty: losing the lane hard costs extra, a small loss does not', ()
   assert.ok(hard.lane < 0 && hard.score < none.score, `lane ${hard.lane}`);
 });
 
-test('pick order: a solo lane with a narrow pool picks later, a deep pool earlier', () => {
+test('pick order: a narrow pool picks blind first, a deep pool keeps the counter pick', () => {
   assert.equal(Engine.poolDepth([{ games: 20, delta: 0.1, mastery: 0 }, { games: 5, delta: -0.1, mastery: 0.8 }, { games: 20, delta: -0.1, mastery: 0 }]), 1.5);
   const pick = (cellId, position, poolDepth) => ({ p: { cellId, position }, championId: 0, risk: 0, matchup: 0, personal: 0, poolDepth });
   const order = (rated) => Engine.orderPickSuggestions(rated).map((r) => r.p.cellId);
   // Without pool data the order follows the role (mid before top)
   assert.deepEqual(order([pick(1, 'top', null), pick(2, 'middle', null)]), [2, 1]);
-  // Mid with nothing safe is hidden behind a top with a deep pool
-  assert.deepEqual(order([pick(1, 'top', 8), pick(2, 'middle', 0)]), [1, 2]);
+  // Mid with one safe champion picks it blind, the top with a deep pool waits to counter
+  assert.deepEqual(order([pick(1, 'top', 8), pick(2, 'middle', 1)]), [2, 1]);
+  assert.deepEqual(order([pick(1, 'middle', 8), pick(2, 'top', 0.5)]), [2, 1]);
 });

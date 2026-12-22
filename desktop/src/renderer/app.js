@@ -725,9 +725,11 @@ function poolDepthOf(playerId, role) {
 const pickOrderUi = { gameId: null, order: null, pending: null, pendingKey: null, timer: null, lockedSignature: null, dirty: false };
 const PICK_ORDER_STABILITY_MS = 2500; // a better order must hold this long before it replaces the shown one
 const PICK_ORDER_MIN_GAIN = 4; // points the plan must save to change it (see Engine.planPickOrder)
+const PICK_ORDER_URGENT = 20; // a saving this large (a lane opponent just showed) changes it at once
 
 // plan: Engine.planPickOrder result. The shown order is kept unless a new lock-in made another
-// order clearly cheaper, and that stays true for PICK_ORDER_STABILITY_MS.
+// order clearly cheaper, and that stays true for PICK_ORDER_STABILITY_MS; a lane opponent
+// that just showed moves its counter pick forward at once.
 function stabilizedPickOrder(d, rated, plan, lockedChanged) {
   if (pickOrderUi.gameId !== d.gameId) {
     clearTimeout(pickOrderUi.timer);
@@ -740,7 +742,7 @@ function stabilizedPickOrder(d, rated, plan, lockedChanged) {
   const previous = (pickOrderUi.order || []).filter((cellId) => left.has(cellId));
   const sameSet = previous.length === desired.length;
   const improvement = sameSet ? plan.costOf(previous) - plan.costOf(desired) : Infinity;
-  const result = Engine.stabilizePickOrder(sameSet ? previous : [], pickOrderUi.pending, desired, Date.now(), PICK_ORDER_STABILITY_MS, !pickOrderUi.order || pickOrderUi.dirty, improvement, PICK_ORDER_MIN_GAIN);
+  const result = Engine.stabilizePickOrder(sameSet ? previous : [], pickOrderUi.pending, desired, Date.now(), improvement >= PICK_ORDER_URGENT ? 0 : PICK_ORDER_STABILITY_MS, !pickOrderUi.order || pickOrderUi.dirty, improvement, PICK_ORDER_MIN_GAIN);
   pickOrderUi.order = result.order;
   pickOrderUi.pending = result.pending;
   if (!result.pending) pickOrderUi.dirty = false;

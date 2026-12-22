@@ -108,7 +108,6 @@
   const POOL_GAMES = 10; // games on a champion for it to count fully in a player's pool
   const POOL_MASTERY = 0.4; // mastery (0-1) that makes a champion comfortable without results
   const POOL_NORMAL = 4; // a pool of this size changes nothing in the pick order
-  const POOL_WEIGHT = 6; // pick order points between a pool of none and a pool of POOL_NORMAL
   const LANE_PENALTY = 0.5; // share of a lane loss beyond the threshold that is taken off the logit
   const LANE_AMORTIZE = 1.5; // a lane loss is forgiven once the composition gain is this many times the loss
   const PERSONAL_CAP = 0.6; // in standard deviations of strength: about 10 points at most (soft)
@@ -124,7 +123,7 @@
   const ROLE_CHOICE = 0.3; // standard deviations for the roles a player chose (Team tab) or queued for
   const ROLE_EVIDENCE_GAMES = 250; // games of a champion in a role at which the model is trusted about 63% on it
   const PICK_BLIND = { top: 10, middle: 8, jungle: 3, bottom: 3, utility: 1 }; // points of exposure to a counter while the opponent is unseen
-  const PICK_EAGER = 3; // points per slot of waiting once the opponent is on the board
+  const PICK_EAGER = 40; // points per slot of waiting once the opponent is on the board: that role always picks next
   const PICK_TRADE = 0.5; // points per slot of distance from the client's order
   const HISTORY_PRIOR = 2; // games of each result a team's record against a champion starts from
   const HISTORY_CONFIDENCE = 4; // games at which the record counts half
@@ -857,12 +856,14 @@
     return (entries || []).reduce((n, e) => n + ((e.delta > 0 || e.mastery >= POOL_MASTERY) ? Math.min(1, e.games / POOL_GAMES) : 0), 0);
   }
 
-  // Solo lanes (top, middle) with a narrow pool pick later, with a deep one earlier; no
-  // data on the player, no shift
-  function poolShift(pick) {
-    if (pick.poolDepth === null || pick.poolDepth === undefined) return 0;
-    if (pick.p.position !== 'top' && pick.p.position !== 'middle') return 0;
-    return POOL_WEIGHT * (1 / (1 + pick.poolDepth) - 1 / (1 + POOL_NORMAL));
+  // How much a player gains from seeing their lane opponent first, as a share of a normal
+  // pool's (POOL_NORMAL): a player with few safe champions picks one of them anyway, so they
+  // are the ones to pick blind and leave the counter picks to the deep pools. No data on the
+  // player: a normal pool.
+  function counterValue(poolDepth) {
+    if (poolDepth === null || poolDepth === undefined) return 1;
+    const depth = Math.max(0, poolDepth);
+    return Math.min(1.25, ((depth / (1 + depth)) / (POOL_NORMAL / (1 + POOL_NORMAL))) ** 2);
   }
 
   function orderPickSuggestions(rated, enemyPicks = [], model = null, knownAllies = []) {
@@ -884,7 +885,7 @@
         ? 22 + Math.min(6, matchup)
         : 30 + matchup);
       const personalProtection = Math.min(4, Math.max(0, (pick.personal || 0) * 0.5));
-      return (pick.risk ?? 0) + (roleBias[pick.p.position] ?? 0) + personalProtection + poolShift(pick) - counterBonus;
+      return (pick.risk ?? 0) + (roleBias[pick.p.position] ?? 0) * counterValue(pick.poolDepth) + personalProtection - counterBonus;
     };
     return rated.map((pick) => ({ ...pick, orderPriority: priority(pick) }))
       .sort((a, b) => a.orderPriority - b.orderPriority);
@@ -897,9 +898,10 @@
    *   blind risk   how exposed the role is to a counter (PICK_BLIND, top and mid most) while
    *                its opponent is still unseen: the chance the opponent has shown by that slot
    *                comes from the enemy picks that happen before it
-   *   pool         a narrow pool on a solo lane makes that exposure worse
-   *   eagerness    an opponent already on the board is countered right away, so those roles
-   *                go first (PICK_EAGER points per slot of waiting)
+   *   pool         the exposure is scaled by counterValue: a narrow pool gains little from
+   *                waiting, so those players pick blind and the deep pools keep the counters
+   *   eagerness    an opponent already on the board is countered right away: those roles
+   *                always go first (PICK_EAGER points per slot of waiting outweigh the rest)
    *   trade        a small cost per slot of distance from the client's order, so it only
    *                moves people when it pays
    * Returns { order: cell ids, costOf(order) } with the cheapest assignment; costOf lets the
@@ -928,11 +930,8 @@
       const { r, home } = byCell.get(cellId);
       const now = visible(r.p.position);
       const seen = now + (1 - now) * slots[slot];
-      let blind = PICK_BLIND[r.p.position] ?? 3;
-      if ((r.p.position === 'top' || r.p.position === 'middle') && r.poolDepth !== null && r.poolDepth !== undefined) {
-        blind += POOL_WEIGHT * (1 / (1 + r.poolDepth) - 1 / (1 + POOL_NORMAL));
-      }
-      return Math.max(0, blind) * (1 - seen) + PICK_EAGER * now * slot + PICK_TRADE * Math.abs(home - slot);
+      const blind = (PICK_BLIND[r.p.position] ?? 3) * counterValue(r.poolDepth);
+      return blind * (1 - seen) + PICK_EAGER * now * slot + PICK_TRADE * Math.abs(home - slot);
     };
     const costOf = (order) => order.reduce((sum, cellId, slot) => sum + cost(cellId, slot), 0);
     let best = null;
@@ -982,6 +981,7 @@
     if (!allowChange) return { order: Array.isArray(previous) ? previous : [], pending: null };
     if (!Array.isArray(previous) || !previous.length || same(previous, desired)) return { order: desired, pending: null };
     if (improvement < threshold) return { order: previous, pending: null };
+    if (delay <= 0) return { order: desired, pending: null };
     if (!pending || !same(pending.order, desired)) return { order: previous, pending: { order: desired, since: now } };
     if (now - pending.since >= delay) return { order: desired, pending: null };
     return { order: previous, pending };
