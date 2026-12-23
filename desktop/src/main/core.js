@@ -8,6 +8,7 @@ const { parseEndOfGame, parsePlayers } = require('./endofgame');
 // The UI's scoring engine also runs here, to record each pick's score
 globalThis.Recommend = globalThis.Recommend || require('../renderer/recommend');
 const { Engine } = require('../renderer/model');
+const { planItems } = require('./itemplan');
 
 /**
  * What the team's games with one five say about the enemy champions: { championId: [games, our wins] }.
@@ -31,41 +32,11 @@ const PRE_GAME_PHASES = new Set(['None', 'Lobby', 'Matchmaking', 'ReadyCheck']);
 const AFTER_GAME_PHASES = new Set(['WaitingForStats', 'PreEndOfGame', 'EndOfGame']);
 const SWAP_ACTIONS = new Set(['request', 'accept', 'decline', 'cancel']);
 const MODEL_CHECK_MS = 10 * 60 * 1000; // how often to look for a newer model
-const SITUATIONAL_MIN = 0.01; // win chance an item must add against this enemy team
-const SITUATIONAL_COUNT = 3;
-const REASON_MIN = 0.003; // a part of the enemy profile must add this much to be named
-const REASONS = { magic: ['magic damage', 'physical damage'], heal: ['healing'], cc: ['crowd control'], assassin: ['assassins'] };
 
-/**
- * Situational items for a build against an enemy team (collector/src/model/builds.js
- * analyzeSituations): the champion's item choices (build.items.pool) worth at least
- * SITUATIONAL_MIN more win chance against these enemies than against an average team,
- * best first, with the parts of the enemy profile that make them worth it.
- * Returns [{ id, value, reasons: ['healing', ...] }].
- */
-function situationalItems(build, enemies, sit) {
-  if (!sit?.items || !build?.items) return [];
-  const zero = sit.features.map(() => 0);
-  const team = enemies.reduce((t, e) => t.map((v, f) => v + (sit.profile[e] || zero)[f]), zero);
-  const d = team.map((v, f) => v - (sit.center[f] || 0));
-  const core = new Set(build.items.core);
-  const pool = (build.items.pool || build.items.more || []).filter((id) => !core.has(id) && sit.items[id]);
-  return pool
-    .map((id) => {
-      const parts = sit.items[id].map((w, f) => w * d[f]);
-      const reasons = parts
-        .map((v, f) => ({ v, f }))
-        .filter((x) => x.v >= REASON_MIN)
-        .sort((a, b) => b.v - a.v)
-        .map(({ f }) => {
-          const names = REASONS[sit.features[f]] || [sit.features[f]];
-          return d[f] < 0 && names[1] ? names[1] : names[0];
-        });
-      return { id, value: parts.reduce((a, v) => a + v, 0), reasons };
-    })
-    .filter((x) => x.value >= SITUATIONAL_MIN && x.reasons.length)
-    .sort((a, b) => b.value - a.value)
-    .slice(0, SITUATIONAL_COUNT);
+/** The steps of a build published before slots: its path, else its core items and boots */
+function pathSteps(items) {
+  if (items.path?.length) return items.path.map((s) => ({ id: s.id, parts: s.parts || [], reasons: [] }));
+  return [...(items.core || []), items.boots].filter(Boolean).map((id) => ({ id, parts: [], reasons: [] }));
 }
 
 class AppCore extends EventEmitter {
@@ -93,7 +64,8 @@ class AppCore extends EventEmitter {
       playerStats: {}, // how each player does on each champion
       builds: {}, // runes, items and spells per champion, role and enemy damage
       damage: null, // champions' magic share, to choose the build for the enemy team
-      situations: null, // what items are worth against kinds of enemy teams (situationalItems)
+      responses: null, // how the enemy team changes what is bought (itemplan.js)
+      laneLeads: null, // what a won lane is worth per champion, for the jungle focus
       gameData: null, // rune and summoner spell names and icons
       applied: null, // { gameId, championId, bucket, parts: { runes, items, spells } } what was sent to the client
       currentBuild: null, // buildFor() of the current draft, for the UI
@@ -146,13 +118,14 @@ class AppCore extends EventEmitter {
 
   // Builds and rune/spell names; refreshed with the model when champ select starts
   async #loadBuilds(version) {
-    const [builds, damage, situations, gameData] = await Promise.all([
+    const [builds, damage, responses, laneLeads, gameData] = await Promise.all([
       this.data.loadBuilds?.().catch((err) => (this.log.error('[builds]', err.message), {})) ?? {},
       this.data.loadDamage?.().catch(() => null) ?? null,
-      this.data.loadSituations?.().catch(() => null) ?? null,
+      this.data.loadResponses?.().catch(() => null) ?? null,
+      this.data.loadLaneLeads?.().catch(() => null) ?? null,
       this.state.gameData ? this.state.gameData : this.data.loadGameData?.(version).catch(() => null) ?? null,
     ]);
-    this.#emit({ builds: builds || {}, damage, situations, gameData });
+    this.#emit({ builds: builds || {}, damage, responses, laneLeads, gameData });
   }
 
   // The collector uploads a new model after each training. Take it when it appears, but
@@ -354,10 +327,11 @@ class AppCore extends EventEmitter {
   }
 
   // ---------- Runes, items, spells ----------
-  // The build for our champion: the one made against this enemy team's kind of damage
-  // when there is one, else the general one, and the situational items for this enemy
-  // team. Needs every pick locked (the build depends on both teams).
-  // Returns { build, bucket, championId, role, situational } or null.
+  // The build for our champion. Runes and spells: the ones made against this enemy team's kind
+  // of damage when there are any, else the general ones. Items: the champion's usual order,
+  // changed by this enemy team (itemplan.js). Needs every pick locked.
+  // Returns { build, bucket, championId, role, steps, situational } or null; steps are the
+  // items to buy in order, situational the answers to this team that are not among them.
   buildFor(draft = this.state.draft) {
     if (!draft) return null;
     const me = draft.ally.find((p) => p.isLocal);
@@ -378,16 +352,19 @@ class AppCore extends EventEmitter {
     const general = b[`${me.championId}:${role}:any`];
     const selected = b[`${me.championId}:${role}:${bucket}`] || general;
     if (!selected) return null;
-    const build = {
-      ...selected,
-      items: {
-        ...selected.items,
-        start: selected.items.start?.length ? selected.items.start : general?.items?.start,
-        boots: selected.items.boots || general?.items?.boots,
-        path: selected.items.path?.length ? selected.items.path : general?.items?.path,
-      },
+    const usual = (general || selected).items;
+    const plan = planItems(usual, enemies, this.state.responses);
+    const items = plan ? usual : {
+      ...selected.items,
+      boots: selected.items.boots || general?.items?.boots,
+      path: selected.items.path?.length ? selected.items.path : general?.items?.path,
     };
-    return { build, bucket: build.bucket, championId: me.championId, role, situational: situationalItems(build, enemies, this.state.situations) };
+    const start = selected.items.start?.length ? selected.items.start : general?.items?.start;
+    const build = { ...selected, items: { ...items, start } };
+    return {
+      build, bucket: build.bucket, championId: me.championId, role,
+      steps: plan?.steps || pathSteps(build.items), situational: plan?.situational || [],
+    };
   }
 
   setSettings(settings) {
@@ -451,23 +428,20 @@ class AppCore extends EventEmitter {
   }
 
   // An item set for the champion, shown in the in-game shop: replaces our earlier one
-  async #applyItems({ build, championId, situational = [] }) {
+  async #applyItems({ build, championId, steps, situational }) {
     const summoner = await this.lcu.get('/lol-summoner/v1/current-summoner');
     if (!summoner?.summonerId) throw new Error('No summoner');
     const path = `/lol-item-sets/v1/item-sets/${summoner.summonerId}/sets`;
     const current = (await this.lcu.get(path)) || { itemSets: [] };
     const items = (ids) => ids.filter(Boolean).map((id) => ({ id: String(id), count: 1 }));
-    const reasons = [...new Set(situational.flatMap((x) => x.reasons))];
-    const shown = new Set([...build.items.core, build.items.boots, ...situational.map((x) => x.id)]);
+    const nameOf = (id) => this.state.gameData?.items?.[id] || 'Item';
+    const against = (reasons) => (reasons.length ? `vs ${reasons.map((r) => r.text).join(', ')}` : '');
+    const shown = new Set([...steps, ...situational].map((x) => x.id));
     // In buying order: what is bought towards each item, then the item
-    const steps = (build.items.path || []).map((s, i) => ({ type: `${i + 1}. ${s.parts.length ? 'Components, then item' : 'Item'}`, items: items([...s.parts, s.id]) }));
     const blocks = [
       { type: 'Starting Items', items: items(build.items.start || []) },
-      ...(steps.length ? steps : [
-        { type: 'Core', items: items(build.items.core) },
-        ...(build.items.boots ? [{ type: 'Boots', items: items([build.items.boots]) }] : []),
-      ]),
-      { type: `Situational${reasons.length ? `: vs ${reasons.join(', ')}` : ''}`, items: items(situational.map((x) => x.id)) },
+      ...steps.map((s, i) => ({ type: [`${i + 1}. ${nameOf(s.id)}`, against(s.reasons)].filter(Boolean).join(' · '), items: items([...s.parts, s.id]) })),
+      ...situational.map((s) => ({ type: `Situational ${against(s.reasons)}${s.insteadOf ? ` · instead of ${nameOf(s.insteadOf)}` : ''}`, items: items([s.id]) })),
       { type: 'Also built', items: items((build.items.more || []).filter((id) => !shown.has(id))) },
     ].filter((b) => b.items.length);
     const set = {
@@ -642,4 +616,4 @@ class AppCore extends EventEmitter {
   }
 }
 
-module.exports = { AppCore, situationalItems, teamHistoryOf };
+module.exports = { AppCore, teamHistoryOf };

@@ -4,15 +4,19 @@ const path = require('node:path');
 
 const KEYS = ['autoRunes', 'autoSpells', 'autoItems', 'autoSwap', 'openAtLogin'];
 
+// Auto pick order swap is on by default since 1.15. Files saved before that (no swapDefault
+// mark) are switched on too; the mark is written with the next save, so turning it off sticks.
 function createSettings(file) {
   const load = () => {
+    let saved = {};
     try {
-      return JSON.parse(fs.readFileSync(file, 'utf8'));
+      saved = JSON.parse(fs.readFileSync(file, 'utf8')) || {};
     } catch {
-      return {};
+      /* none yet */
     }
+    return saved.swapDefault ? saved : { ...saved, autoSwap: true, swapDefault: true };
   };
-  // Writes only the known keys, as booleans; returns what is saved
+  // Changes only the known keys, as booleans; returns what is saved
   const save = (changes) => {
     const saved = { ...load() };
     for (const key of KEYS) if (key in changes) saved[key] = !!changes[key];

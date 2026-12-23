@@ -40,16 +40,33 @@ test('planner: a revealed lane opponent is countered next, even for a safe role 
   assert.equal(order[0], 2, 'top picks right away');
 });
 
-test('planner: the narrowest pool picks blind, the deep pool waits for the counter', () => {
-  const remaining = [
-    { p: { cellId: 0, position: 'top' }, poolDepth: 8 },
-    { p: { cellId: 1, position: 'middle' }, poolDepth: 1 },
-    { p: { cellId: 2, position: 'jungle' }, poolDepth: 6 },
-  ];
-  const sequence = seq([[0, true, 0], [10, false, 1], [11, false, 1], [1, true, 2], [2, true, 2], [12, false, 3]]);
-  const { order } = Engine.planPickOrder({ remaining, sequence });
-  assert.ok(order.indexOf(1) < order.indexOf(0), 'the one-champion mid goes before the deep top');
-  assert.notEqual(order[0], 0, 'the deep top does not pick first');
+// Blue and red side of a normal draft: who picks in which round
+const BLUE = seq([[0, true, 0], [10, false, 1], [11, false, 1], [1, true, 2], [2, true, 2], [12, false, 3], [13, false, 3], [3, true, 4], [4, true, 4], [14, false, 5]]);
+const RED = seq([[10, false, 0], [0, true, 1], [1, true, 1], [11, false, 2], [12, false, 2], [2, true, 3], [3, true, 3], [13, false, 4], [14, false, 4], [4, true, 5]]);
+const FIVE = ['top', 'jungle', 'middle', 'bottom', 'utility'];
+const planFor = (sequence, positions, pools = {}) => {
+  const remaining = positions.map((position, cellId) => ({ p: { cellId, position }, poolDepth: pools[position] ?? null }));
+  return Engine.planPickOrder({ remaining, sequence }).order.map((cellId) => positions[cellId]);
+};
+
+test('planner: on either side nobody picks after top and mid with more of the enemy shown', () => {
+  for (const sequence of [BLUE, RED]) {
+    const rounds = sequence.filter((x) => x.ally).map((x) => x.round);
+    for (const positions of [FIVE, [...FIVE].reverse(), ['middle', 'top', 'utility', 'jungle', 'bottom']]) {
+      const order = planFor(sequence, positions);
+      const roundOf = (role) => rounds[order.indexOf(role)];
+      const others = Math.max(...['jungle', 'bottom', 'utility'].map(roundOf));
+      assert.ok(roundOf('top') >= others && roundOf('middle') >= others, `${positions.join()} -> ${order.join()}`);
+    }
+  }
+});
+
+test('planner: a narrow pool does not cost the solo lanes their counter pick', () => {
+  const order = planFor(BLUE, FIVE, { top: 8, middle: 1, jungle: 6, bottom: 6, utility: 6 });
+  assert.deepEqual(order.slice(3).sort(), ['middle', 'top']);
+  // Between the two, the deeper pool has the last pick
+  assert.equal(planFor(RED, FIVE, { top: 8, middle: 1 })[4], 'top');
+  assert.equal(planFor(RED, FIVE, { top: 1, middle: 8 })[4], 'middle');
 });
 
 test('stabilizer: a zero delay switches at once', () => {

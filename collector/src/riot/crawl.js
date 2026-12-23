@@ -9,6 +9,9 @@
 const { parseMatch } = require('./parse');
 const { RiotKeyError } = require('./client');
 
+// One new match in this many is read with its timeline (a second request): the starting items
+// and the purchases in order. Spread over the whole crawl, so it happens however early a run ends.
+const TIMELINE_EVERY = 4;
 const IDS_PER_PLAYER = 100; // the most match-v5 returns per request
 
 // "16.9" < "16.21"
@@ -91,8 +94,9 @@ async function crawl(o) {
 
 async function crawlRegion(o) {
   const { api, region, log } = o;
-  const stats = { region, matches: 0, otherPatch: 0, skipped: 0, byQueue: {} };
+  const stats = { region, matches: 0, otherPatch: 0, skipped: 0, timelines: 0, byQueue: {} };
   const seen = new Set();
+  let read = 0;
   let buffer = [];
   const flush = async () => {
     if (!buffer.length) return;
@@ -139,7 +143,15 @@ async function crawlRegion(o) {
           }
           for (const id of await o.filterUnseen(fresh)) {
             if (!timeLeft() || full()) break;
-            const parsed = parseMatch(await api.get(region, `/lol/match/v5/matches/${id}`));
+            const match = await api.get(region, `/lol/match/v5/matches/${id}`);
+            let parsed = parseMatch(match);
+            if (parsed?.patch === o.patch && ++read % TIMELINE_EVERY === 0) {
+              const timeline = await api.get(region, `/lol/match/v5/matches/${id}/timeline`);
+              if (timeline) {
+                parsed = parseMatch(match, timeline);
+                stats.timelines++;
+              }
+            }
             if (!parsed) stats.skipped++;
             else if (parsed.patch !== o.patch) {
               stats.otherPatch++;

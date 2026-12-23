@@ -93,7 +93,7 @@ function settingsView(saved) {
     autoRunes: !!saved.autoRunes,
     autoSpells: !!(saved.autoSpells ?? saved.autoRunes),
     autoItems: !!saved.autoItems,
-    autoSwap: !!saved.autoSwap,
+    autoSwap: saved.autoSwap ?? true,
     openAtLogin: saved.openAtLogin ?? app.getLoginItemSettings().openAtLogin,
   };
 }

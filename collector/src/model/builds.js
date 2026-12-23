@@ -7,62 +7,35 @@
 //           errors), so a page that happened to win cannot beat the standard one; then for
 //           that keystone the most
 //           used rune in every slot, the most used secondary tree and pair, and shards
-//   items   the completed items players end with most often (popularity first: the
-//           core is what most players build), listed in the order players buy them (from
-//           timelines, else by price), and the most common boots when at least
-//           BOOTS_SHARE of players end with boots (many sell them late)
+//   items   the build slot by slot, in the order players really buy it, with the other
+//           options of every slot, the boots and when they come (itemplan.js buildSlots)
 //   spells  the most common pair
 //   start   the most common set of starting items (matches read with their timeline),
 //           with at least START_MIN such games
-//   pool    every completed item (and boots) at least POOL_SHARE of players end with: the
-//           champion's real choices, from which the app picks situational items
-// Situational items (analyzeSituations): what an item is worth against the enemy team,
-// learned from results. Every champion has a profile measured from the matches (PROFILE:
-// share of its damage that is magic, healing per minute, seconds of crowd control on
-// others per minute, and whether it is an assassin), standardized over champions; an
-// enemy team's profile is the sum over its five. For every player-game the result is
-// compared with the win rate of the champion in that role with as many completed items
-// (the item count stands in for game length, which items depend on), and with what the
-// enemy profile does to every player in that role (a regression over all their games:
-// facing assassins goes better or worse for everyone, whatever they build). For each
-// item, a ridge regression of what is left over its buyers' games on the enemy team's
-// profile gives what one unit of each part is worth to a buyer; parts within Z_KEEP
-// standard errors of zero are left out. Armor against physical damage, magic resist against
-// magic, Quicksilver against crowd control, Grievous Wounds against healing, Zhonya's
-// against assassins: none of it is told, it is what the buyers' results show.
-// Learning per item and enemy champion directly was tried: far too noisy for the games
-// a patch has.
+//   odds    how often players end up with each item in a long game: the champion's real
+//           choices. The app moves them by the enemy team (itemplan.js analyzeResponses).
 // Builds also depend on the other team: besides the general build ('any'), one is made
 // for enemy teams of mostly magic ('ap'), mostly physical ('ad') and mixed damage, where
 // there are at least BUCKET_MIN games. A team's magic share is the mean of its champions'
 // magic / (magic + attack) ratings (Data Dragon); the thresholds are the lower and upper
 // thirds of all teams, so each bucket holds about a third of the games.
 
+const { analyzeResponses, buildSlots, buyableOf, itemTraits, strip } = require('./itemplan');
+
 const GEAR = { primary: 0, keystone: 1, sub: 5, shards: 8, items: 11, spells: 17 };
 const MIN_GAMES = 30; // general build
 const BUCKET_MIN = 80; // build against one kind of damage
 const MIN_SHARE = 0.25; // a keystone must be this common to be chosen (popularity first)
 const RUNE_Z = 3; // standard errors a less used keystone must win by over the most used one
-const ORDER_MIN = 10; // games with a purchase order for an item to be placed by it
-const BOOTS_SHARE = 0.2;
+const PARTS_MIN = 10; // games with the purchases towards an item, to say what is bought first
 const CORE = 3;
-const MORE = 4;
 const START_MIN = 15; // games with starting items
 const POOL_SHARE = 0.03;
-const PROFILE = ['magic', 'heal', 'cc', 'assassin'];
-const PROFILE_MIN = 20; // games with damage, healing and crowd control numbers for a measured profile
-const SIT_MIN = 1000; // buyer games to learn an item's situations
-const RIDGE = 200; // penalty on the profile weights, in games
-const Z_KEEP = 2.5;
-const FULL_ITEMS = 4; // completed items that make a finished build (short games say little about the core)
-const LIFT_PRIOR = 60; // buyer games of the champion's own win rate an item's results start from
-const LIFT_WEIGHT = 10; // popularity multiplier per unit of win rate above the champion's own
-const CELL_PRIOR = 20; // games of the champion's role win rate a cell starts from
 const BUILD_EVIDENCE = 250; // games at which MetaSRC's share of a build has fallen to 37%
 
 const DDRAGON = 'https://ddragon.leagueoflegends.com/cdn';
 
-/** Item and champion facts from Data Dragon: completed items, boots, shop items, magic share per champion */
+/** Item and champion facts from Data Dragon, see itemFacts */
 async function loadDdragon(version, fetchFn = globalThis.fetch) {
   const get = async (file) => {
     const res = await fetchFn(`${DDRAGON}/${version}/data/en_US/${file}`);
@@ -70,29 +43,57 @@ async function loadDdragon(version, fetchFn = globalThis.fetch) {
     return res.json();
   };
   const [items, champions] = await Promise.all([get('item.json'), get('champion.json')]);
+  return itemFacts(items.data, champions.data);
+}
+
+/**
+ * items / champions: the data of Data Dragon's item.json and champion.json. Returns
+ *   completed, boots  finished items and boots, as they are bought (itemplan.js buyableOf)
+ *   base              Map item -> the item it is bought as, for those that cannot be bought
+ *   shop, cost, tree  what can start a game; prices; the parts of every item
+ *   traits, kinds     what an item answers (itemplan.js), and whether it only protects, is
+ *                     for basic attacks, or strengthens heals and shields
+ *   magic, assassin   magic share per champion, and the assassins
+ */
+function itemFacts(items, champions) {
   const completed = new Set();
   const boots = new Set();
   const shop = new Set(); // anything that can start a game (potions too), trinkets aside
   const cost = {};
-  for (const [id, it] of Object.entries(items.data)) {
+  const base = new Map();
+  const traits = new Map();
+  const kinds = new Map();
+  for (const [key, it] of Object.entries(items)) {
+    const id = Number(key);
     if (!it.maps?.['11'] || it.tags?.includes('Trinket')) continue;
-    cost[Number(id)] = it.gold?.total || 0;
-    if (it.gold?.purchasable !== false) shop.add(Number(id));
+    cost[id] = it.gold?.total || 0;
+    if (it.gold?.purchasable !== false) shop.add(id);
     if (it.tags?.includes('Consumable')) continue;
-    if (it.tags?.includes('Boots') && (it.depth || 1) >= 2) boots.add(Number(id));
+    const isBoots = it.tags?.includes('Boots') && (it.depth || 1) >= 2;
     // Final items, including ones that are not bought but transformed into (Muramana)
-    else if (!(it.into || []).length && it.gold.total >= 1600) completed.add(Number(id));
+    const isFinal = !it.tags?.includes('Boots') && !(it.into || []).length && it.gold.total >= 1600;
+    if (!isBoots && !isFinal) continue;
+    const bought = buyableOf(id, items);
+    if (bought !== id) base.set(id, bought);
+    (isBoots ? boots : completed).add(bought);
+    traits.set(bought, [...new Set([...(traits.get(bought) || []), ...itemTraits(id, it), ...itemTraits(bought, items[bought])])]);
+    const has = (...tags) => tags.some((t) => it.tags?.includes(t));
+    kinds.set(bought, {
+      tank: !isBoots && has('Armor', 'SpellBlock', 'Health') && !has('Damage', 'SpellDamage', 'CriticalStrike', 'AttackSpeed') ? 1 : 0,
+      attack: !isBoots && has('AttackSpeed', 'CriticalStrike') ? 1 : 0,
+      shield: /Heal and Shield Power/i.test(strip(it.description)) ? 1 : 0,
+    });
   }
   const magic = {};
   const assassin = new Set();
-  for (const c of Object.values(champions.data)) {
+  for (const c of Object.values(champions)) {
     if (c.tags?.includes('Assassin')) assassin.add(Number(c.key));
     const { attack = 0, magic: m = 0 } = c.info || {};
     magic[Number(c.key)] = attack + m ? m / (attack + m) : 0.5;
   }
   const tree = new Map();
   const below = (id, set) => {
-    for (const f of items.data[id]?.from || []) {
+    for (const f of items[id]?.from || []) {
       if (!set.has(Number(f))) {
         set.add(Number(f));
         below(f, set);
@@ -101,7 +102,7 @@ async function loadDdragon(version, fetchFn = globalThis.fetch) {
     return set;
   };
   for (const id of [...completed, ...boots]) tree.set(id, below(id, new Set()));
-  return { completed, boots, shop, magic, assassin, cost, tree };
+  return { completed, boots, base, shop, magic, assassin, cost, tree, traits, kinds };
 }
 
 const mode = (values) => {
@@ -175,43 +176,6 @@ function pickRunes(games, meta = null) {
 }
 
 /**
- * Sorts items by the order players buy them. For every pair of items, the share of games
- * with both (first purchases of items the player ended with, boots always) where one came
- * before the other; it starts from ORDER_MIN games of the price order (the cheaper one
- * first), so a pair seldom seen together falls back to price on its own instead of the
- * whole list. An item's place is its summed chance of coming after each of the others.
- */
-function orderBy(games, { completed, boots, cost }) {
-  const firsts = [];
-  for (const g of games) {
-    if (!g.order) continue;
-    const finals = new Set(g.gear.slice(GEAR.items, GEAR.items + 6));
-    const at = new Map();
-    g.order.forEach((id, i) => {
-      if (at.has(id)) return;
-      if (boots.has(id) || (completed.has(id) && finals.has(id))) at.set(id, i);
-    });
-    if (at.size > 1) firsts.push(at);
-  }
-  const price = (id) => cost?.[id] || 0;
-  return (ids) => {
-    const after = (a, b) => {
-      let n = 0;
-      let later = 0;
-      for (const at of firsts) {
-        if (!at.has(a) || !at.has(b)) continue;
-        n++;
-        if (at.get(a) > at.get(b)) later++;
-      }
-      const prior = price(a) > price(b) ? 0.65 : price(a) < price(b) ? 0.35 : 0.5;
-      return (later + ORDER_MIN * prior) / (n + ORDER_MIN);
-    };
-    const key = new Map(ids.map((a) => [a, ids.reduce((sum, b) => sum + (a === b ? 0 : after(a, b)), 0)]));
-    return [...ids].sort((a, b) => key.get(a) - key.get(b) || price(a) - price(b));
-  };
-}
-
-/**
  * What a player bought towards each of their final items, from the purchases in order:
  * Map item -> the components of its recipe bought since the previous finished item.
  */
@@ -224,7 +188,7 @@ function stepsOf(order, finals, { completed, boots, tree }) {
       pending.push(id);
       continue;
     }
-    if (!finals.has(id) || steps.has(id)) continue;
+    if (!(finals.has(id) || boots.has(id)) || steps.has(id)) continue;
     const below = tree?.get(id);
     const parts = [];
     for (let i = 0; i < pending.length; i++) {
@@ -237,12 +201,12 @@ function stepsOf(order, finals, { completed, boots, tree }) {
   return steps;
 }
 
-/** For each of the items, the components most players buy before it: Map item -> ids (ORDER_MIN games needed) */
+/** For each of the items, the components most players buy before it: Map item -> ids (PARTS_MIN games needed) */
 function modelParts(games, ids, facts) {
   const tally = new Map(ids.map((id) => [id, new Map()]));
   for (const g of games) {
     if (!g.order) continue;
-    const finals = new Set(g.gear.slice(GEAR.items, GEAR.items + 6));
+    const finals = new Set(g.gear.slice(GEAR.items, GEAR.items + 6).map((id) => facts.base?.get(id) ?? id));
     for (const [id, parts] of stepsOf(g.order, finals, facts)) {
       const t = tally.get(id);
       if (t) t.set(parts.join(':'), (t.get(parts.join(':')) || 0) + 1);
@@ -251,73 +215,39 @@ function modelParts(games, ids, facts) {
   const out = new Map();
   for (const [id, t] of tally) {
     const seen = [...t.values()].reduce((a, n) => a + n, 0);
-    if (seen < ORDER_MIN) continue;
+    if (seen < PARTS_MIN) continue;
     out.set(id, mode([...t].flatMap(([k, n]) => Array(n).fill(k)))?.split(':').filter(Boolean).map(Number) || []);
   }
   return out;
 }
 
-/** Items in the order both sources buy them: ranks from the games here and from MetaSRC's item path, blended */
-function mixOrder(ids, modelSorted, meta) {
-  const rank = (list) => new Map(list.map((id, i) => [id, list.length > 1 ? i / (list.length - 1) : 0.5]));
-  const here = rank(modelSorted);
-  const onMeta = rank((meta?.path || []).map((s) => s.id).filter((id) => ids.includes(id)));
-  const key = (id) => (onMeta.has(id) ? meta.weight * onMeta.get(id) + (1 - meta.weight) * here.get(id) : here.get(id));
-  return [...ids].sort((a, b) => key(a) - key(b));
-}
-
-function pickItems(games, facts, meta = null) {
-  const { completed, boots, shop } = facts;
-  const w = meta?.weight || 0;
-  // Finished builds only (when there are enough): an item list cut short by a short game
-  // favors cheap early items, and winners buy more items than losers
-  const finalItems = (g) => [...new Set(g.gear.slice(GEAR.items, GEAR.items + 6))];
-  const finished = games.filter((g) => finalItems(g).filter((id) => completed.has(id)).length >= FULL_ITEMS);
-  const sample = finished.length >= MIN_GAMES ? finished : games;
-  const n = sample.length;
-  const base = sample.reduce((a, g) => a + g.win, 0) / n;
-  const count = new Map();
-  const wins = new Map();
-  const bootCount = new Map();
-  for (const g of sample) {
-    for (const id of new Set(g.gear.slice(GEAR.items, GEAR.items + 6))) {
-      if (completed.has(id)) {
-        count.set(id, (count.get(id) || 0) + 1);
-        wins.set(id, (wins.get(id) || 0) + g.win);
-      } else if (boots.has(id)) bootCount.set(id, (bootCount.get(id) || 0) + 1);
-    }
-  }
-  // Popularity first, nudged by how the item's buyers do compared with the champion's own games
-  for (const [id, c] of count) {
-    const lift = (wins.get(id) + LIFT_PRIOR * base) / (c + LIFT_PRIOR) - base;
-    count.set(id, c * Math.max(0.6, Math.min(1.4, 1 + LIFT_WEIGHT * lift)));
-  }
-  const onMeta = new Map();
-  for (const it of meta?.items || []) if (completed.has(it.id)) onMeta.set(it.id, Math.max(onMeta.get(it.id) || 0, it.buy));
-  const bootsOnMeta = new Map((meta?.boots || []).filter((b) => boots.has(b.id)).map((b) => [b.id, b.pick]));
-  const scored = (here, there) => [...new Set([...here.keys(), ...there.keys()])]
-    .map((id) => [id, w * (there.get(id) || 0) + (1 - w) * ((here.get(id) || 0) / n)])
-    .sort((a, b) => b[1] - a[1]);
-  const items = scored(count, onMeta);
-  const shoes = scored(bootCount, bootsOnMeta);
-  const topBoots = shoes.length && shoes.reduce((a, [, s]) => a + s, 0) >= BOOTS_SHARE ? shoes[0][0] : null;
-  const pool = [...items, ...shoes].filter(([, s]) => s >= POOL_SHARE).map(([id]) => id);
-  const ranked = items.map(([id]) => id);
-  const top = ranked.slice(0, CORE);
-  const chosen = [...top, ...(topBoots ? [topBoots] : []), ...ranked.slice(CORE, CORE + MORE)];
-  const ordered = mixOrder(chosen, orderBy(games, facts)(chosen), meta);
-  const parts = modelParts(games, chosen, facts);
+/**
+ * The items of a build row: slots, shoes, bootsAt (itemplan.js buildSlots) and, read off them,
+ *   path   every slot's first choice with its components, boots where they are bought
+ *   core   the first CORE items of the path, more the rest and the other common choices
+ *   boots  the usual boots; pool every real choice; odds [[item, share], ...] of long games
+ */
+function pickItems(games, facts, meta = null, odds = null) {
+  const { slots, boots: shoes, bootsAt } = buildSlots(games, facts, GEAR.items, meta);
+  const build = slots.map((options) => options[0][0]);
+  const boots = shoes[0]?.[0] ?? null;
+  const ordered = [...build];
+  if (boots) ordered.splice(Math.min(bootsAt, ordered.length), 0, boots);
+  const parts = modelParts(games, ordered, facts);
   const metaParts = new Map((meta?.path || []).map((s) => [s.id, s.parts]));
-  // MetaSRC's path counts for at least half, so it wins where it has one
-  const path = ordered.filter((id) => top.includes(id) || id === topBoots)
-    .map((id) => ({ id, parts: metaParts.get(id) ?? parts.get(id) ?? [] }));
+  const common = [...(odds || new Map()).keys()];
+  const others = [...new Set([...slots.flatMap((options) => options.map(([id]) => id)), ...common])].filter((id) => !build.includes(id));
   return {
-    core: ordered.filter((id) => top.includes(id)),
-    more: ordered.filter((id) => !top.includes(id) && id !== topBoots),
-    boots: topBoots,
-    start: pickStart(games, shop, meta),
-    pool,
-    path,
+    core: build.slice(0, CORE),
+    more: [...build.slice(CORE), ...others].slice(0, 7),
+    boots,
+    start: pickStart(games, facts.shop, meta),
+    pool: [...new Set([...build, ...common, ...others, ...shoes.map(([id]) => id)])],
+    path: ordered.map((id) => ({ id, parts: (parts.get(id)?.length ? parts.get(id) : metaParts.get(id)) || [] })),
+    slots,
+    shoes,
+    bootsAt,
+    odds: [...(odds || new Map())].filter(([, share]) => share >= POOL_SHARE),
   };
 }
 
@@ -335,160 +265,6 @@ function pickStart(games, shop, meta = null) {
   }
   const best = [...share].sort((a, b) => b[1] - a[1])[0];
   return best ? best[0].split(':').map(Number) : null;
-}
-
-/**
- * Champion profiles: { champion: [magic, heal, cc, assassin] }, each standardized over
- * champions (0 is average). Measured from matches with players' numbers (riot/parse.js
- * factsOf) once a champion has PROFILE_MIN of them; until then the magic share comes from
- * Data Dragon and healing and crowd control count as average.
- */
-function profiles(matches, facts) {
-  const sums = new Map();
-  for (const m of matches) {
-    if (!m.xb || !m.d) continue;
-    const minutes = m.d / 60;
-    for (const [team, xs] of [[m.b, m.xb], [m.r, m.xr]]) {
-      team.forEach((c, r) => {
-        const x = xs[r];
-        if (!x || x.some((v) => v === null)) return;
-        const t = sums.get(c) || { magic: 0, damage: 0, heal: 0, cc: 0, n: 0 };
-        t.magic += x[0];
-        t.damage += x[0] + x[1];
-        t.heal += x[2] / minutes;
-        t.cc += x[3] / minutes;
-        t.n++;
-        sums.set(c, t);
-      });
-    }
-  }
-  const champions = [...new Set([...Object.keys(facts.magic).map(Number), ...sums.keys()])];
-  const raw = new Map(champions.map((c) => {
-    const t = sums.get(c);
-    const measured = t && t.n >= PROFILE_MIN;
-    return [c, [
-      measured && t.damage ? t.magic / t.damage : facts.magic[c] ?? null,
-      measured ? t.heal / t.n : null,
-      measured ? t.cc / t.n : null,
-      facts.assassin?.has(c) ? 1 : 0,
-    ]];
-  }));
-  const out = {};
-  for (const c of champions) out[c] = [];
-  PROFILE.forEach((_, f) => {
-    const vals = champions.map((c) => raw.get(c)[f]).filter((v) => v !== null);
-    const mean = vals.reduce((x, v) => x + v, 0) / (vals.length || 1);
-    const sd = Math.sqrt(vals.reduce((x, v) => x + (v - mean) ** 2, 0) / (vals.length || 1)) || 1;
-    for (const c of champions) {
-      const v = raw.get(c)[f];
-      out[c][f] = v === null ? 0 : Math.round(((v - mean) / sd) * 1000) / 1000;
-    }
-  });
-  return out;
-}
-
-/** Solves A x = b (small, symmetric positive definite); also returns the diagonal of A^-1 */
-function solve(A, b) {
-  const n = b.length;
-  const M = A.map((row, i) => [...row, b[i], ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
-  for (let i = 0; i < n; i++) {
-    let best = i;
-    for (let k = i + 1; k < n; k++) if (Math.abs(M[k][i]) > Math.abs(M[best][i])) best = k;
-    [M[i], M[best]] = [M[best], M[i]];
-    const d = M[i][i];
-    for (let j = 0; j < M[i].length; j++) M[i][j] /= d;
-    for (let k = 0; k < n; k++) {
-      if (k === i) continue;
-      const f = M[k][i];
-      for (let j = 0; j < M[k].length; j++) M[k][j] -= f * M[i][j];
-    }
-  }
-  return { x: M.map((row) => row[n]), inv: M.map((row, i) => row[n + 1 + i]) };
-}
-
-/**
- * Situational items, see the top of the file:
- * { features: PROFILE, profile: { champion: [...] }, center: [...], items: { "<item>": [weights] } }
- * An item is worth items[i] · (Σ enemy profiles - center) in win chance; 0 against an
- * average enemy team.
- */
-function analyzeSituations(matches, facts) {
-  const profile = profiles(matches, facts);
-  const zero = PROFILE.map(() => 0);
-  const isItem = (id) => facts.completed.has(id) || facts.boots.has(id);
-  const each = (fn) => {
-    for (const m of matches) {
-      if (!m.gb || !m.gr) continue;
-      for (const [team, gear, enemy, won] of [[m.b, m.gb, m.r, m.w === 1], [m.r, m.gr, m.b, m.w === 0]]) {
-        const T = enemy.reduce((t, e) => t.map((v, f) => v + (profile[e] || zero)[f]), zero);
-        team.forEach((c, r) => {
-          if (!gear[r]) return;
-          const items = [...new Set(gear[r].slice(GEAR.items, GEAR.items + 6))].filter(isItem);
-          fn({ key: `${c}:${r}`, items, T, win: won ? 1 : 0 });
-        });
-      }
-    }
-  };
-  const add = (map, key, v) => {
-    const x = map.get(key) || [0, 0];
-    x[0] += v;
-    x[1] += 1;
-    map.set(key, x);
-  };
-  // Win rate per champion:role, and per champion:role:number of completed items
-  const role = new Map();
-  const cell = new Map();
-  const center = zero.slice();
-  let teams = 0;
-  each((g) => {
-    add(role, g.key, g.win);
-    add(cell, `${g.key}:${g.items.length}`, g.win);
-    g.T.forEach((v, f) => (center[f] += v));
-    teams++;
-  });
-  for (let f = 0; f < center.length; f++) center[f] /= teams || 1;
-  const k = PROFILE.length + 1;
-  const resid = (g) => {
-    const [rw, rn] = role.get(g.key);
-    const [w, n] = cell.get(`${g.key}:${g.items.length}`);
-    return g.win - (w + (CELL_PRIOR * rw) / rn) / (n + CELL_PRIOR);
-  };
-  const xOf = (g) => [1, ...g.T.map((v, f) => v - center[f])];
-  const accumulate = (map, key, x, y) => {
-    let e = map.get(key);
-    if (!e) map.set(key, (e = { A: Array.from({ length: k }, () => new Array(k).fill(0)), b: new Array(k).fill(0), n: 0 }));
-    for (let a = 0; a < k; a++) {
-      e.b[a] += x[a] * y;
-      for (let c = 0; c < k; c++) e.A[a][c] += x[a] * x[c];
-    }
-    e.n++;
-  };
-  const fit = (e) => {
-    for (let a = 1; a < k; a++) e.A[a][a] += RIDGE;
-    return solve(e.A, e.b);
-  };
-  // What the enemy profile does to everyone in a role
-  const byRole = new Map();
-  each((g) => accumulate(byRole, g.key.split(':')[1], xOf(g), resid(g)));
-  const roleSlope = new Map([...byRole].map(([r, e]) => [r, fit(e).x]));
-  // Per item: residual beyond that ~ intercept + (T - center), over its buyers' games
-  const eq = new Map();
-  each((g) => {
-    if (!g.items.length) return;
-    const x = xOf(g);
-    const slope = roleSlope.get(g.key.split(':')[1]);
-    const y = resid(g) - x.reduce((a, v, j) => a + (j ? v * slope[j] : 0), 0);
-    for (const i of g.items) accumulate(eq, i, x, y);
-  });
-  const items = {};
-  for (const [i, e] of eq) {
-    if (e.n < SIT_MIN) continue;
-    const { x, inv } = fit(e);
-    // Results are 0/1 around one half: variance about 0.25
-    const weights = x.slice(1).map((v, f) => (Math.abs(v) / Math.sqrt(0.25 * inv[f + 1]) >= Z_KEEP ? Math.round(v * 10000) / 10000 : 0));
-    if (weights.some(Boolean)) items[i] = weights;
-  }
-  return { features: PROFILE, profile, center: center.map((v) => Math.round(v * 1000) / 1000), items };
 }
 
 function pickSpells(games, meta = null) {
@@ -530,11 +306,13 @@ const bucketOf = (team, magic, [low, high]) => {
  * @param matches compact matches (those with gear count)
  * @param facts   loadDdragon() result
  * @param metaBuilds optional { weight, builds: { "champion:role": entry } } read from MetaSRC
- * @returns { rows: [{ champion_id, role, bucket, games, runes, items, spells }], thresholds }
+ * @returns { rows: [{ champion_id, role, bucket, games, runes, items, spells }], thresholds,
+ *   responses: how builds change with the enemy team (itemplan.js analyzeResponses) }
  */
 function analyzeBuilds(matches, facts, metaBuilds = null) {
   const ROLES = ['top', 'jungle', 'middle', 'bottom', 'utility'];
   const cut = thresholds(matches, facts.magic);
+  const { model: responses, odds } = analyzeResponses(matches, facts, GEAR.items);
   const groups = new Map();
   const add = (key, g) => {
     if (!groups.has(key)) groups.set(key, []);
@@ -548,7 +326,8 @@ function analyzeBuilds(matches, facts, metaBuilds = null) {
         if (!gear[r]) return;
         const sets = team === m.b ? m.sb : m.sr;
         const orders = team === m.b ? m.ob : m.or;
-        const g = { gear: gear[r], win: won ? 1 : 0, start: sets?.[r] || null, order: orders?.[r] || null };
+        const quests = team === m.b ? m.qb : m.qr;
+        const g = { gear: gear[r], win: won ? 1 : 0, start: sets?.[r] || null, order: orders?.[r] || null, quest: quests?.[r] || 0 };
         add(`${c}:${r}:any`, g);
         add(`${c}:${r}:${bucket}`, g);
       });
@@ -565,10 +344,10 @@ function analyzeBuilds(matches, facts, metaBuilds = null) {
     if (!runes) continue;
     rows.push({
       champion_id: Number(c), role: ROLES[Number(r)], bucket, games: games.length,
-      runes, items: pickItems(games, facts, meta), spells: pickSpells(games, meta),
+      runes, items: pickItems(games, facts, meta, odds.get(`${c}:${r}`)), spells: pickSpells(games, meta),
     });
   }
-  return { rows, thresholds: cut };
+  return { rows, thresholds: cut, responses };
 }
 
-module.exports = { analyzeBuilds, analyzeSituations, profiles, loadDdragon, bucketOf, GEAR, PROFILE };
+module.exports = { analyzeBuilds, itemFacts, loadDdragon, bucketOf, GEAR };

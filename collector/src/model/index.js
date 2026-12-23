@@ -16,7 +16,8 @@ const { Worker } = require('node:worker_threads');
 const idle = require('./idle');
 const { counterpickTendency } = require('./choice');
 const { exportComp } = require('./comp');
-const { analyzeBuilds, analyzeSituations, loadDdragon } = require('./builds');
+const { analyzeBuilds, loadDdragon } = require('./builds');
+const { laneLeads } = require('./lanes');
 const { makeOutOfTimeObservations, selectModelWeight, MAX_MODEL_WEIGHT } = require('./ensemble');
 const { traitProfiles } = require('./traits');
 
@@ -716,8 +717,9 @@ async function trainAndPublish({ client, patch, log, waitMs = 0, ignoreBusy = fa
 /**
  * Runes, items and spells per champion and role (builds.js) to champion_builds, and the
  * champions' magic share with the damage thresholds to app_meta 'champion_damage', so the
- * app can tell which build fits the enemy team, and the situational items (what each item
- * is worth against each enemy champion) to app_meta 'item_situations'.
+ * app can tell which build fits the enemy team, and how the enemy team changes what is bought
+ * (itemplan.js) to app_meta 'item_responses'. What a won lane is worth per champion (lanes.js)
+ * goes to app_meta 'lane_leads', for the jungler's lane focus.
  */
 async function publishBuilds(client, matches, patch, log, modelWeight = MAX_MODEL_WEIGHT) {
   const meta = check(await client.from('app_meta').select('value').eq('key', 'current_patch').maybeSingle());
@@ -731,7 +733,7 @@ async function publishBuilds(client, matches, patch, log, modelWeight = MAX_MODE
   } catch {
     /* unreadable: the model's own builds */
   }
-  const { rows, thresholds } = analyzeBuilds(matches, facts, metaBuilds);
+  const { rows, thresholds, responses } = analyzeBuilds(matches, facts, metaBuilds);
   if (!rows.length) return log('builds: no games with runes and items yet');
   check(await client.from('champion_builds').delete().neq('bucket', ''));
   const stamp = new Date().toISOString();
@@ -740,11 +742,12 @@ async function publishBuilds(client, matches, patch, log, modelWeight = MAX_MODE
   }
   const damage = { magic: Object.fromEntries(Object.entries(facts.magic).map(([c, v]) => [c, round(v, 3)])), thresholds: thresholds.map((t) => round(t, 3)) };
   check(await client.from('app_meta').upsert({ key: 'champion_damage', value: JSON.stringify(damage), updated_at: stamp }));
-  const situations = analyzeSituations(matches, facts);
-  check(await client.from('app_meta').upsert({ key: 'item_situations', value: JSON.stringify(situations), updated_at: stamp }));
+  check(await client.from('app_meta').upsert({ key: 'item_responses', value: JSON.stringify(responses), updated_at: stamp }));
+  const leads = laneLeads(matches);
+  if (leads) check(await client.from('app_meta').upsert({ key: 'lane_leads', value: JSON.stringify(leads), updated_at: stamp }));
   const general = rows.filter((r) => r.bucket === 'any').length;
-  const learned = situations.features.map((f, j) => `${f} ${Object.values(situations.items).filter((w) => w[j]).length}`).join(', ');
-  log(`builds: ${general} champion builds, ${rows.length - general} against one kind of damage, ${rows.filter((r) => r.items.start).length} with starting items · situational items: ${Object.keys(situations.items).length} items (by part: ${learned})`);
+  const ordered = matches.reduce((n, m) => n + (m.ob ? 1 : 0), 0);
+  log(`builds: ${general} champion builds, ${rows.length - general} against one kind of damage, ${rows.filter((r) => r.items.start).length} with starting items · ${ordered} matches with purchase order · ${Object.keys(responses.answers).length} items answer an enemy team · lane leads ${leads ? `of ${Object.keys(leads.champ).length} champion roles` : 'kept (too few matches)'}`);
 }
 
 /** Builds again from the stored matches of the current patch, e.g. after MetaSRC's builds changed */

@@ -238,9 +238,14 @@ class DataStore {
     const row = check(await this.client.from('app_meta').select('value').eq('key', 'champion_damage').maybeSingle());
     return row ? JSON.parse(row.value) : null;
   }
-  // What items are worth against kinds of enemy teams (collector/src/model/builds.js)
-  async loadSituations() {
-    const row = check(await this.client.from('app_meta').select('value').eq('key', 'item_situations').maybeSingle());
+  // How the enemy team changes what is bought (collector/src/model/itemplan.js)
+  async loadResponses() {
+    const row = check(await this.client.from('app_meta').select('value').eq('key', 'item_responses').maybeSingle());
+    return row ? JSON.parse(row.value) : null;
+  }
+  // What a won lane is worth per champion (collector/src/model/lanes.js), for the jungle focus
+  async loadLaneLeads() {
+    const row = check(await this.client.from('app_meta').select('value').eq('key', 'lane_leads').maybeSingle());
     return row ? JSON.parse(row.value) : null;
   }
   // Names and icons of runes and summoner spells, and item names, from Data Dragon

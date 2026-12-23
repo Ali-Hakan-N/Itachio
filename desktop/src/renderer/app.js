@@ -211,7 +211,7 @@ api.onState((partial) => {
   // Swaps follow the draft on any page, even with the window hidden
   if (('draft' in partial || 'model' in partial) && S.me) autoSwapPickOrder();
   if (screen !== 'main') return;
-  if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'lastGame'].some((k) => k in partial)) renderMain();
+  if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'laneLeads', 'lastGame'].some((k) => k in partial)) renderMain();
   if (tab === 'team' && ('members' in partial || 'pools' in partial || 'team' in partial || 'me' in partial)) renderMain();
   if (tab === 'champions' && ('playerStats' in partial || 'members' in partial || 'model' in partial)) renderMain();
 });
@@ -631,7 +631,7 @@ function winBreakdown(row, withDetail = false) {
     { icon: 'flag', label: 'Comp plan fit', z: P.plan },
     { icon: 'focus', label: 'Team coordination', z: P.coherence },
     { icon: 'eye', label: 'Counter exposure', z: P.exposure },
-    { icon: 'lane', label: 'Lane', z: P.lane },
+    { icon: 'lane', label: 'Countered in lane', z: P.lane },
     { icon: 'user', label: 'Personal fit', z: P.personal },
     { icon: 'dots', label: 'Other factors', z: P.learned + P.typical },
   ];
@@ -660,20 +660,22 @@ function tileWhy(r) {
   };
 }
 
+const COUNTERED = 0.5; // from here (see countered in model.js) a pick is called countered
 function modelExplanation(row) {
   if (!row?.parts) return '';
   const { items, total } = winBreakdown(row, true);
   const fmt = signedPp;
   const line = (it) => `<div class="wf-row ${it.pp > 0 ? 'up' : 'down'}">
-    ${glyph(it.icon, it.label)}
+    ${icon(it.icon)}<span class="wf-label">${esc(it.label)}</span>
     <div class="wf-track"><span class="neg"><i data-w="${it.pp < 0 ? Math.min(100, Math.abs(it.pp) * 25) : 0}"></i></span><span class="pos"><i data-w="${it.pp > 0 ? Math.min(100, it.pp * 25) : 0}"></i></span></div>
     <b>${fmt(it.pp)}</b>
     ${it.detail ? `<span class="wf-detail">${it.detail}</span>` : ''}
   </div>`;
   const name = champName(row.championId);
   return `<section class="explanation" aria-label="Win chance breakdown: ${esc(name)}">
-    <div class="explanation-head" title="Expected win chance against a typical pick in this role">
+    <div class="explanation-head">
       ${champImg(row.championId, 's')}<strong>${total.toFixed(1)}<small>%</small></strong>
+      <span class="wf-sum"><b>${esc(name)}</b> win chance in this draft against a typical pick in the role${row.countered >= COUNTERED ? '. <em>Countered in lane</em>: comfort counts less here' : ''}</span>
     </div>
     <div class="wf-list">${items.filter((it) => Math.abs(it.pp) >= 0.05).map(line).join('')}</div>
   </section>`;
@@ -807,8 +809,9 @@ function pickOrderHtml(d) {
   return `
     <div class="pick-order">
       <h3 class="sub" title="Ordered by role and enemy locks; hovers do not change it">Pick Order</h3>
+      <p class="sub-note">Safe roles pick first, Top and Mid wait for the counter. A lane opponent already shown is countered next.</p>
       <ol>${suggested.map((r) => `<li title="${esc(ROLE_NAME[r.p.position])}">${roleGlyph(r.p.position)}${r.championId ? champImg(r.championId, 's') : ''}<b>${esc(nameOf(r.p))}</b></li>`).join('')}</ol>
-      ${trades.slice(0, 2).map(([a, b]) => `<p class="trade" title="Suggested pick trade"><b>${esc(nameOf(a))}</b>${icon('swap')}<b>${esc(nameOf(b))}</b></p>`).join('')}
+      ${trades.slice(0, 2).map(([a, b]) => `<p class="trade" title="Suggested pick trade">Swap <b>${esc(nameOf(a))}</b>${icon('swap')}<b>${esc(nameOf(b))}</b></p>`).join('')}
     </div>`;
 }
 
@@ -884,11 +887,30 @@ async function sendSwap(id, action, done) {
 const signedPct = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}%`;
 const pctClass = (v, edge) => (v >= edge ? 'up' : v <= -edge ? 'down' : '');
 const PLAN_PARTS = [
-  ['champions', 'star', 'Champion strength by role'],
-  ['synergy', 'synergy', 'Same-team pair synergy, both teams'],
-  ['matchups', 'matchup', 'Champion-versus-enemy matchups'],
-  ['composition', 'hex', 'Team composition interaction'],
+  ['champions', 'star', 'Champions', 'Champion strength by role'],
+  ['synergy', 'synergy', 'Synergy', 'Same-team pair synergy, both teams'],
+  ['matchups', 'matchup', 'Matchups', 'Champion-versus-enemy matchups'],
+  ['composition', 'hex', 'Composition', 'Team composition interaction'],
 ];
+
+// Where the jungler should spend time (Engine.jungleFocus), most important lane first
+function jungleFocusHtml(allies, enemies) {
+  const focus = Engine.jungleFocus({ model: S.model, leads: S.laneLeads, allies, enemies });
+  if (!focus) return '';
+  const pct = (v) => Math.round(v * 100);
+  const [first] = focus.lanes;
+  const trend = { more: 'more than usual', less: 'less than usual' };
+  return `
+    <div class="plan-block jungle-focus">
+      <h4>${roleGlyph('jungle')}Jungle Focus <span>${champImg(focus.jungler, 's')} play towards <b>${PlanText.LANE_NAME[first.lane]}</b></span></h4>
+      ${focus.lanes.map((l) => `
+        <div class="jf-row">
+          ${roleGlyph(l.lane)}<b>${PlanText.LANE_NAME[l.lane]}</b>
+          <span class="jf-bar"><i data-w="${pct(l.share)}"></i></span><b class="jf-pct">${pct(l.share)}%</b>
+          <span class="jf-why">${esc([trend[l.trend] ? `${trend[l.trend]} (${pct(l.usual)}%)` : '', ...l.notes.slice(0, 2).map((n) => PlanText.focusText(n, champName))].filter(Boolean).join(' · '))}</span>
+        </div>`).join('')}
+    </div>`;
+}
 
 function gamePlanHtml(d) {
   const allies = d.ally.filter((p) => p.locked && p.championId).map((p) => ({ championId: p.championId, position: p.position }));
@@ -902,25 +924,29 @@ function gamePlanHtml(d) {
   const scale = Math.max(5, ...values.map(Math.abs));
   const bar = (v) => `<span class="pbar"><i class="${v < 0 ? 'neg' : 'pos'} ${pctClass(v, E)}" data-w="${Math.min(50, (Math.abs(v) / scale) * 50)}"></i></span>`;
   const row = (label, v, title = '', extra = '') => `<div class="prow"${title ? ` title="${esc(title)}"` : ''}><span class="plabel">${label}</span>${extra}${bar(v)}<b class="pval ${pctClass(v, E)}">${signedPct(v)}</b></div>`;
-  const iconRow = (name, title, v) => row(glyph(name, title), v, title);
+  const iconRow = (name, label, title, v) => row(`${icon(name)}${label}`, v, title);
   const lanes = plan.lanes.filter(Boolean).map((l) => row(
-    roleGlyph(l.role),
+    `${roleGlyph(l.role)}${ROLE_NAME[l.role]}`,
     l.pct,
     l.games ? `${champName(l.ours)} vs ${champName(l.theirs)}: ${l.games} games` : `${champName(l.ours)} vs ${champName(l.theirs)}: champion averages`,
     `<span class="pvs">${champImg(l.ours, 's')}${champImg(l.theirs, 's')}</span>`,
   )).join('');
   const chance = Math.round(plan.winChance * 100);
+  const comp = (list) => Traits.compProfile(list.map((p) => ({ id: p.championId, tag: classOf(p.championId) })));
+  const text = PlanText.matchText({ plan, ours: comp(allies), theirs: comp(enemies), nameOf: champName });
   return `
     <div class="game-plan">
       <h3 class="sub head-row"><span>Game Plan</span><span class="hint" title="Draft win chance"><b class="${pctClass(chance - 50, E)}">${chance}%</b></span></h3>
       <div class="plan-grid">
-        <div class="plan-block">${PLAN_PARTS.map(([k, name, title]) => iconRow(name, title, plan.parts[k])).join('')}</div>
-        <div class="plan-block">
-          ${iconRow('sun', 'Early game: lanes and first objectives, first 15 minutes', plan.early)}
-          ${iconRow('moon', 'Later game: remaining draft edge', plan.later)}
-          ${iconRow('objective', 'First blood, tower, dragon, herald, grubs', plan.objectives)}
+        <dl class="plan-text">${text.map((t) => `<div><dt>${esc(t.title)}</dt><dd>${esc(t.text)}</dd></div>`).join('')}</dl>
+        ${jungleFocusHtml(allies, enemies)}
+        <div class="plan-block"><h4>What the draft gives you</h4>${PLAN_PARTS.map(([k, name, label, title]) => iconRow(name, label, title, plan.parts[k])).join('')}</div>
+        <div class="plan-block"><h4>When you are strong</h4>
+          ${iconRow('sun', 'Early game', 'Lanes and first objectives, first 15 minutes', plan.early)}
+          ${iconRow('moon', 'Later game', 'Remaining draft edge', plan.later)}
+          ${iconRow('objective', 'Objectives', 'First blood, tower, dragon, herald, grubs', plan.objectives)}
         </div>
-        <div class="plan-block lanes-block">${lanes}</div>
+        <div class="plan-block lanes-block"><h4>Lanes</h4>${lanes}</div>
       </div>
     </div>`;
 }
@@ -935,27 +961,30 @@ function buildHtml() {
   const spells = S.gameData?.summoner || {};
   const perkImg = (id) => (perks[id] ? `<img src="https://ddragon.leagueoflegends.com/cdn/img/${perks[id].icon}" alt="" title="${esc(perks[id].name)}">` : '');
   const itemImg = (id, title) => `<img src="https://ddragon.leagueoflegends.com/cdn/${S.patch}/img/item/${id}.png" alt="" title="${esc(title || S.gameData?.items?.[id] || '')}">`;
-  const pathHtml = (steps) => (steps?.length ? `<span class="item-group item-path">${glyph('route', 'Build order')}<span>${steps.map((s) => `<span class="step">${s.parts.map((p) => `<span class="part">${itemImg(p)}</span>`).join('')}${s.parts.length ? '<i>→</i>' : ''}${itemImg(s.id)}</span>`).join('')}</span></span>` : '');
   const spellImg = (id) => (spells[id] ? `<img src="https://ddragon.leagueoflegends.com/cdn/${S.patch}/img/spell/${spells[id].image}" alt="" title="${esc(spells[id].name)}">` : '');
   const applied = S.applied?.gameId === S.draft?.gameId ? S.applied.parts || {} : {};
   const state = (part) => (applied[part] === true ? `<span class="ok">${glyph('check', 'Applied')}</span>` : applied[part] === false ? `<span class="fail">${glyph('cross', 'Apply failed')}</span>` : '');
   const apply = (part, title) => `<button class="btn ghost icon-btn" data-apply="${part}" title="${title}" aria-label="${title}">${icon('apply')}</button>`;
   const keystone = build.runes.perks[0];
-  const group = (name, label, ids, title) => (ids?.length ? `<span class="item-group">${glyph(name, label)}<span>${ids.map((id) => itemImg(id, title?.(id))).join('')}</span></span>` : '');
-  const situational = pick.situational || [];
-  const why = new Map(situational.map((x) => [x.id, `${S.gameData?.items?.[x.id] || ''}: +${(x.value * 100).toFixed(1)}% win chance vs ${x.reasons.join(', ')}`]));
+  const itemName = (id) => S.gameData?.items?.[id] || '';
+  const start = build.items.start || [];
+  const buy = (x, mark, extra = '') => {
+    const why = [PlanText.reasonText(x.reasons, champName), extra].filter(Boolean).join(' · ');
+    return `<li>${mark}${itemImg(x.id)}<span class="buy-text"><b>${esc(itemName(x.id))}</b>${why ? `<small class="why">${esc(why)}</small>` : ''}</span>${x.parts?.length ? `<span class="buy-parts" title="Buy these first">${x.parts.map((p) => itemImg(p)).join('')}</span>` : ''}</li>`;
+  };
   return `
     <div class="build">
       <h3 class="sub head-row"><span>Build</span><span class="hint" title="${build.games} games">${BUCKET_TEXT[pick.bucket] || ''}</span></h3>
       <div class="build-row">
-        <div class="build-part runes" title="${esc(perks[keystone]?.name || '')} · ${esc(perks[build.runes.primary]?.name || '')} · ${esc(perks[build.runes.sub]?.name || '')}">${perkImg(keystone)}${perkImg(build.runes.primary)}${perkImg(build.runes.sub)}${state('runes')}${apply('runes', 'Apply runes')}</div>
+        <div class="build-part runes" title="${esc(perks[keystone]?.name || '')} · ${esc(perks[build.runes.primary]?.name || '')} · ${esc(perks[build.runes.sub]?.name || '')}">${perkImg(keystone)}${perkImg(build.runes.primary)}${perkImg(build.runes.sub)}<span class="build-name"><b>${esc(perks[keystone]?.name || '')}</b><small>${esc([perks[build.runes.primary]?.name, perks[build.runes.sub]?.name].filter(Boolean).join(' + '))}</small></span>${state('runes')}${apply('runes', 'Apply runes')}</div>
         <div class="build-part items">
-          ${group('bag', 'Starting items', build.items.start)}
-          ${build.items.path?.length ? pathHtml(build.items.path) : `${group('gem', 'Core items', build.items.core)}${group('boot', 'Boots', build.items.boots ? [build.items.boots] : [])}`}
-          ${group('shuffle', 'Situational items', situational.map((x) => x.id), (id) => why.get(id))}
-          ${state('items')}${apply('items', 'Apply item set')}
+          ${start.length ? `<div class="buy-start"><h4>Start</h4>${start.map((id) => itemImg(id)).join('')}<span>${esc([...new Set(start)].map(itemName).filter(Boolean).join(' + '))}</span></div>` : ''}
+          <h4>Buy in this order</h4>
+          <ol class="buy">${pick.steps.map((s, i) => buy(s, `<i>${i + 1}</i>`)).join('')}</ol>
+          ${pick.situational.length ? `<h4>Situational against this team</h4><ul class="buy">${pick.situational.map((s) => buy(s, '', s.insteadOf ? `instead of ${itemName(s.insteadOf)}` : '')).join('')}</ul>` : '<p class="sub-note">Nothing in the enemy team asks for another item: the usual build fits.</p>'}
+          <div class="build-foot"><span>Item set for the in-game shop</span>${state('items')}${apply('items', 'Apply item set')}</div>
         </div>
-        <div class="build-part spells">${build.spells.map(spellImg).join('')}${state('spells')}${apply('spells', 'Apply summoner spells')}</div>
+        <div class="build-part spells">${build.spells.map(spellImg).join('')}<span class="build-name"><b>${esc(build.spells.map((id) => spells[id]?.name).filter(Boolean).join(' + '))}</b></span>${state('spells')}${apply('spells', 'Apply summoner spells')}</div>
       </div>
     </div>`;
 }
@@ -990,7 +1019,7 @@ function slotScore(d, which, p, championId, sink) {
 
   const label = changed
     ? `<small class="${ev.score > atPick ? 'up' : 'down'}" title="Score when locked: ${atPick}">${ev.score > atPick ? '▲' : '▼'}${atPick}</small>`
-    : ev.offRole ? `<small class="warn">${glyph('warn', 'Off-role')}</small>` : '';
+    : ev.offRole ? `<small class="warn">${glyph('warn', 'Off-role')}</small>` : ev.countered >= COUNTERED ? '<small class="down">Countered</small>' : '';
   return `
     <div class="slot-score ${p.locked ? '' : 'pending'} ${ev.unsure ? 'unsure' : ''}"${ev.unsure ? ` title="Low sample: ±${ev.uncertainty}"` : ''}>
       <b class="sc sc-${tierOf(ev.score)}">${ev.score}</b>
@@ -1086,20 +1115,24 @@ function lineupRolesHtml() {
 }
 // ---------- Comp: what each team is turning into ----------
 const classOf = (championId) => champMap().get(championId)?.tags?.[0] || S.model?.tags?.[championId] || 'None';
+const NEED_STATE = { done: 'covered', ontrack: 'can still be covered', missing: 'missing' };
+const DAMAGE_TEXT = { 'ap-heavy': 'too much AP', 'ad-heavy': 'too much AD' };
 function compCard(title, ids, mine) {
   const comp = Traits.compProfile(ids.map((id) => ({ id, tag: classOf(id) })));
   const lead = comp.plan && !comp.mixed ? comp.plan : null;
   const plans = comp.plans.map((p) => `
     <span class="plan ${lead === p.key ? 'lead' : ''}" title="${esc(p.name)}: ${Math.round(p.share * 100)}%" role="img" aria-label="${esc(p.name)}">
-      ${icon(p.key)}<i class="plan-fill" data-w="${Math.round(p.share * 100)}"></i>
+      ${icon(p.key)}<small>${Math.round(p.share * 100)}%</small><i class="plan-fill" data-w="${Math.round(p.share * 100)}"></i>
     </span>`).join('');
   const needs = comp.needs.map((n) => `
-    <span class="need ${n.state}" title="${esc(n.name)}" role="img" aria-label="${esc(n.name)}: ${n.state}">${icon(n.key)}</span>`).join('');
+    <span class="need ${n.state}" title="${esc(`${n.name}: ${NEED_STATE[n.state]}`)}" role="img" aria-label="${esc(n.name)}: ${n.state}">${icon(n.key)}${esc(n.name)}</span>`).join('');
   const ap = Math.round(comp.damage.ap * 100);
   return `
     <div class="comp-card ${mine ? 'ours' : 'theirs'}" title="${esc(title)}: ${esc(comp.label)}">
+      <div class="comp-head"><span>${mine ? 'Your team' : 'Enemy team'}</span><b>${esc(comp.label)}</b></div>
       ${comp.n ? `<div class="plans">${plans}</div><div class="needs">${needs}</div>
-      <div class="dmg ${comp.damage.state}" title="Damage split: ${100 - ap}% AD, ${ap}% AP">${icon('sword')}<div class="dmg-track"><i data-w="${ap}"></i></div>${icon('wand')}</div>` : ''}
+      <div class="dmg ${comp.damage.state}" title="Damage split: ${100 - ap}% AD, ${ap}% AP">${icon('sword')}<div class="dmg-track"><i data-w="${ap}"></i></div>${icon('wand')}</div>
+      <p class="dmg-text">${100 - ap}% AD, ${ap}% AP${DAMAGE_TEXT[comp.damage.state] ? `: <b>${DAMAGE_TEXT[comp.damage.state]}</b>` : ''}</p>` : ''}
     </div>`;
 }
 function compHtml(d) {

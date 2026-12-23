@@ -623,6 +623,40 @@ test('lane penalty: losing the lane hard costs extra, a small loss does not', ()
   assert.ok(hard.lane < 0 && hard.score < none.score, `lane ${hard.lane}`);
 });
 
+test('countered: a good player gains less on a countered champion, and a strong composition does not forgive it all', () => {
+  const withEarly = (v) => ({
+    ...model,
+    champ: { ...model.champ, '7:0': [0.0, 900, 0.95] },
+    tags: { ...model.tags, 7: 'Fighter' },
+    early: { laneMean: { '1:0': 0, '7:0': 0 }, laneVs: [[0, 1, 7, v, 100]] },
+  });
+  const enemies = [{ championId: 7, position: 'top' }];
+  const personal = { season: { byKey: { '1:top': { delta: 0.05, games: 100 } }, unplayed: 0 } };
+  const at = (v, p) => evaluate({ model: withEarly(v), championId: 1, role: 'top', enemies, personal: p });
+  const gain = (v) => at(v, personal).parts.personal;
+  assert.ok(gain(0) > 0);
+  assert.ok(gain(-0.3) > 0 && gain(-0.3) < 0.6 * gain(0), `${gain(-0.3)} vs ${gain(0)}`);
+  assert.equal(at(0).countered, 0);
+  assert.ok(at(-0.3).countered >= 0.5);
+});
+
+test('jungle focus: shares add up, lean to champions whose lead decides and away from settled lanes', () => {
+  const five = (ids) => ids.map((championId, i) => ({ championId, position: ['top', 'jungle', 'middle', 'bottom', 'utility'][i] }));
+  const leads = { roles: [0.15, 0.18, 0.18, 0.2, 0.12], champ: { '21:0': [0.03, 0.5, 900], '31:0': [0.02, 0.5, 900], '23:2': [0, 0.8, 900] } };
+  const focus = (allies, enemies, l = leads) => Engine.jungleFocus({ model, leads: l, allies: five(allies), enemies: five(enemies) });
+  const plain = focus([11, 12, 13, 14, 15], [16, 17, 18, 19, 20]);
+  assert.deepEqual(plain.lanes.map((l) => l.lane), ['bottom', 'middle', 'top']);
+  assert.ok(Math.abs(plain.lanes.reduce((a, l) => a + l.share, 0) - 1) < 1e-9);
+  assert.ok(plain.lanes.every((l) => l.trend === ''));
+  const f = focus([21, 12, 23, 14, 15], [31, 17, 18, 19, 20]);
+  const lane = Object.fromEntries(f.lanes.map((l) => [l.lane, l]));
+  assert.equal(lane.top.trend, 'more');
+  assert.deepEqual(lane.top.notes, [{ kind: 'carry', championId: 21 }, { kind: 'deny', championId: 31 }, { kind: 'open', championId: 0 }]);
+  assert.equal(lane.middle.trend, 'less');
+  assert.equal(lane.middle.notes[0].kind, 'winning');
+  assert.equal(focus([1, 2, 3, 4, 5], [6, 7, 8, 9, 10], null), null);
+});
+
 test('pick order: a narrow pool picks blind first, a deep pool keeps the counter pick', () => {
   assert.equal(Engine.poolDepth([{ games: 20, delta: 0.1, mastery: 0 }, { games: 5, delta: -0.1, mastery: 0.8 }, { games: 20, delta: -0.1, mastery: 0 }]), 1.5);
   const pick = (cellId, position, poolDepth) => ({ p: { cellId, position }, championId: 0, risk: 0, matchup: 0, personal: 0, poolDepth });

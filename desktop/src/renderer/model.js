@@ -100,7 +100,7 @@
   const SCALE_MIN_GAMES = 100; // champion:role pairs that define the scale
   const UNSURE_GAMES = 100; // fewer games than this in the role: rough estimate
   const UNCERTAINTY_Z = 1; // standard errors taken off an uncertain strength (see above)
-  const LANE_CALL = 0.6; // a lane is ahead or behind beyond this many standard deviations of its role (game plan and lane penalty)
+  const LANE_CALL = 0.6; // a lane is ahead or behind beyond this many standard deviations of its role (game plan)
   const EDGE_PCT = 1; // game plan: an edge counts from this many percentage points of win chance
   // Half of the player's measured effect: the personal backtest (collector npm run
   // players:backtest) found every larger weight predicting the team's games worse
@@ -108,8 +108,16 @@
   const POOL_GAMES = 10; // games on a champion for it to count fully in a player's pool
   const POOL_MASTERY = 0.4; // mastery (0-1) that makes a champion comfortable without results
   const POOL_NORMAL = 4; // a pool of this size changes nothing in the pick order
-  const LANE_PENALTY = 0.5; // share of a lane loss beyond the threshold that is taken off the logit
-  const LANE_AMORTIZE = 1.5; // a lane loss is forgiven once the composition gain is this many times the loss
+  // Being countered: the lane is expected to be lost by more than COUNTER_CALL standard deviations
+  // of its role, or the lane opponent wins the matchup. It costs this on top of the matchup itself,
+  // and it eats into the player's comfort: a good player on a countered champion is still countered.
+  const COUNTER_CALL = 0.35;
+  const LANE_PENALTY = 0.7; // share of the lane loss beyond the threshold that is taken off the logit
+  const MATCHUP_CALL = 0.4; // a matchup lost by less than this many standard deviations of strength is not a counter
+  const MATCHUP_PENALTY = 0.6; // share of the matchup loss beyond it that is taken off again
+  const LANE_AMORTIZE = 3; // the composition gain forgives a lane loss by this fraction of itself
+  const LANE_FORGIVEN = 0.4; // and at most this share of it
+  const COUNTER_COMFORT = 0.6; // share of the player's gain lost on a fully countered pick
   const PERSONAL_CAP = 0.6; // in standard deviations of strength: about 10 points at most (soft)
   const MAIN_CAP_GAIN = 0.5; // a main at full mastery may reach 1.5 times PERSONAL_CAP
   const PERSONAL_SHIFT_PRIOR = 20; // games before patch or team statistics replace the season's
@@ -122,8 +130,10 @@
   const NEW_ROLE = 0.5; // standard deviations lost on a role a known player never plays
   const ROLE_CHOICE = 0.3; // standard deviations for the roles a player chose (Team tab) or queued for
   const ROLE_EVIDENCE_GAMES = 250; // games of a champion in a role at which the model is trusted about 63% on it
-  const PICK_BLIND = { top: 10, middle: 8, jungle: 3, bottom: 3, utility: 1 }; // points of exposure to a counter while the opponent is unseen
+  const PICK_BLIND = { top: 12, middle: 11, jungle: 3, bottom: 3, utility: 1 }; // points of exposure to a counter while the opponent is unseen
+  const PICK_COUNTER_MIN = { top: 0.6, middle: 0.6 }; // solo lanes keep the counter pick however narrow the pool: at least this share of their exposure counts
   const PICK_EAGER = 40; // points per slot of waiting once the opponent is on the board: that role always picks next
+  const PICK_SURE = 0.6; // chance that an enemy pick is the lane opponent, from which it counts as on the board (a flex pick may still go elsewhere)
   const PICK_TRADE = 0.5; // points per slot of distance from the client's order
   const HISTORY_PRIOR = 2; // games of each result a team's record against a champion starts from
   const HISTORY_CONFIDENCE = 4; // games at which the record counts half
@@ -536,6 +546,7 @@
     let mu = 0;
     let laneDiff = 0; // expected lane result against the enemies who may be in this lane, log-odds
     let laneKnown = 0; // chance the lane opponent is already on the board
+    let laneMatchup = 0; // what the lane opponent alone does to the result, log-odds
     const enemyHits = [];
     const enemyPicks = enemies.map(asPick);
     const assignments = roleAssignments(ix, enemyPicks, [...allies, { championId, position: ROLES[r] }]);
@@ -547,7 +558,9 @@
       for (const assignment of assignments) {
         const enemyRole = assignment.roles[i];
         roleProbabilities.set(enemyRole, (roleProbabilities.get(enemyRole) || 0) + assignment.probability);
-        expectedMatchup += assignment.probability * matchup(ix, championId, r, p.championId, enemyRole);
+        const value = assignment.probability * matchup(ix, championId, r, p.championId, enemyRole);
+        expectedMatchup += value;
+        if (enemyRole === r) laneMatchup += value;
       }
       mu += expectedMatchup;
       const inLane = roleProbabilities.get(r) || 0;
@@ -576,13 +589,12 @@
     const plan = planFit(ix, ourIds.slice(0, -1), championId);
     const comp = -ix.sd * fit.penalty + learned + plan;
 
-    // Losing the lane hard (beyond LANE_CALL standard deviations of the role) costs extra
-    // unless the composition gain makes it up by LANE_AMORTIZE times the excess loss
-    let lanePenalty = 0;
-    if (tools && laneDiff < 0) {
-      const excess = -laneDiff - LANE_CALL * tools.sdOf[r];
-      if (excess > 0) lanePenalty = LANE_PENALTY * Math.max(0, excess - Math.max(0, comp) / LANE_AMORTIZE);
-    }
+    // Countered (see COUNTER_CALL): the lane loss beyond the threshold and the lost matchup cost
+    // extra; what the pick does for the composition makes up for a part at most
+    const laneLoss = tools ? Math.max(0, -laneDiff - COUNTER_CALL * tools.sdOf[r]) : 0;
+    let lanePenalty = LANE_PENALTY * laneLoss + MATCHUP_PENALTY * Math.max(0, -laneMatchup - MATCHUP_CALL * ix.sd);
+    lanePenalty -= Math.min(LANE_FORGIVEN * lanePenalty, Math.max(0, comp) / LANE_AMORTIZE);
+    const countered = Math.min(1, lanePenalty / (0.5 * ix.sd)); // 1: it costs half a standard deviation of strength
 
     const before = base + syn + mu + comp;
     const logit = before - lanePenalty;
@@ -607,6 +619,7 @@
       },
       lacking: fit.lacking || [],
       laneKnown: Math.min(1, laneKnown),
+      countered,
       offRole: share < OFF_ROLE_SHARE,
       games: e ? e.games : 0,
       pickRate: e && ix.matches ? e.games / (2 * ix.matches) : 0,
@@ -788,9 +801,11 @@
 
   function personalize(ix, row, personal) {
     if (!personal) return row;
-    const { delta, games } = personalDelta(personal, {
+    const { delta: effect, games } = personalDelta(personal, {
       championId: row.championId, role: row.role, tag: ix.tags.get(row.championId) || 'None', sd: ix.sd, laneKnown: row.laneKnown || 0,
     });
+    // Comfort does not undo a counter: the gain shrinks with how badly the pick is countered
+    const delta = effect > 0 ? effect * (1 - COUNTER_COMFORT * (row.countered || 0)) : effect;
     if (!delta) return { ...row, personal: 0, personalGames: games };
     const logit = row.logit + delta;
     const score = Math.round(toScore(ix, logit));
@@ -899,9 +914,11 @@
    *                its opponent is still unseen: the chance the opponent has shown by that slot
    *                comes from the enemy picks that happen before it
    *   pool         the exposure is scaled by counterValue: a narrow pool gains little from
-   *                waiting, so those players pick blind and the deep pools keep the counters
-   *   eagerness    an opponent already on the board is countered right away: those roles
-   *                always go first (PICK_EAGER points per slot of waiting outweigh the rest)
+   *                waiting. Top and mid keep at least PICK_COUNTER_MIN of theirs: the solo lanes
+   *                decide on the counter pick, so they stay behind the other roles, and the pool
+   *                only settles who of the two waits longer
+   *   eagerness    an opponent already on the board (PICK_SURE) is countered right away: those
+   *                roles always go first (PICK_EAGER points per slot outweigh the rest)
    *   trade        a small cost per slot of distance from the client's order, so it only
    *                moves people when it pays
    * Returns { order: cell ids, costOf(order) } with the cheapest assignment; costOf lets the
@@ -930,8 +947,9 @@
       const { r, home } = byCell.get(cellId);
       const now = visible(r.p.position);
       const seen = now + (1 - now) * slots[slot];
-      const blind = (PICK_BLIND[r.p.position] ?? 3) * counterValue(r.poolDepth);
-      return blind * (1 - seen) + PICK_EAGER * now * slot + PICK_TRADE * Math.abs(home - slot);
+      const blind = (PICK_BLIND[r.p.position] ?? 3) * Math.max(PICK_COUNTER_MIN[r.p.position] ?? 0, counterValue(r.poolDepth));
+      const shown = Math.max(0, now - PICK_SURE) / (1 - PICK_SURE);
+      return blind * (1 - seen) + PICK_EAGER * shown * slot + PICK_TRADE * Math.abs(home - slot);
     };
     const costOf = (order) => order.reduce((sum, cellId, slot) => sum + cost(cellId, slot), 0);
     let best = null;
@@ -1197,6 +1215,72 @@
       focus: ahead ? ahead.role : null,
       weak: behind ? behind.role : null,
       damage: damage ? { ours: magic(allies), theirs: magic(enemies) } : null,
+    };
+  }
+
+  const FOCUS_LANES = [['top', [0]], ['middle', [2]], ['bottom', [3, 4]]];
+  const FOCUS_TREND = 0.02; // share above or below the lane's usual one that is worth telling
+  const FOCUS_MIN = 0.2; // a lane keeps at least this share of its usual value
+  const LEAD_NOTE = 0.004; // win chance a champion's lead must add beyond its role's, to be named
+  const LANE_OPEN = 0.05; // a lane won in 50% ± this of the games can go either way
+
+  /**
+   * Where our jungler should spend time: { jungler, lanes: [{ lane, share, usual, trend, chance, notes }] },
+   * most important lane first, shares adding up to 1. A lane is worth what its lead adds to the
+   * win chance for the champions in it, ours and theirs (leads: collector/src/model/lanes.js),
+   * times how open it is: a lane that is won or lost anyway moves less. usual: the share with
+   * average champions; trend: 'more' or 'less' than that. notes: [{ kind, championId }] the
+   * reasons, strongest first (carry, deny, open, losing, winning). How well the jungler and a
+   * laner fit is left out: in held-out matches it did not tell which lane decides the game.
+   * Returns null without the data or a jungler.
+   */
+  function jungleFocus({ model, leads, allies, enemies }) {
+    if (!leads?.roles || !leads?.champ) return null;
+    const ix = index(model);
+    const byRole = (list) => {
+      const out = new Array(5).fill(0);
+      for (const p of list.map(asPick)) {
+        const r = roleIndex(ix, p.championId, p.position);
+        if (r !== null && !out[r]) out[r] = p.championId;
+      }
+      return out;
+    };
+    const us = byRole(allies);
+    const them = byRole(enemies);
+    if (!us[1]) return null;
+    const of = (c, r) => (c && leads.champ[`${c}:${r}`]) || [0, 0.5, 0];
+    const odds = (p) => Math.log(p / (1 - p));
+    const lanes = FOCUS_LANES.map(([lane, roles]) => {
+      let value = 0;
+      let usual = 0;
+      let chance = 0;
+      const notes = [];
+      for (const r of roles) {
+        const [ourLead, ourRate] = of(us[r], r);
+        const [theirLead, theirRate] = of(them[r], r);
+        const p = 1 / (1 + Math.exp(odds(theirRate) - odds(ourRate)));
+        chance += p / roles.length;
+        value += (leads.roles[r] + ourLead + theirLead) * 4 * p * (1 - p);
+        usual += leads.roles[r];
+        if (ourLead >= LEAD_NOTE) notes.push({ kind: 'carry', championId: us[r], weight: ourLead });
+        if (theirLead >= LEAD_NOTE) notes.push({ kind: 'deny', championId: them[r], weight: theirLead });
+      }
+      if (roles.every((r) => us[r] && them[r])) {
+        const kind = chance < 0.5 - LANE_OPEN ? 'losing' : chance > 0.5 + LANE_OPEN ? 'winning' : 'open';
+        notes.push({ kind, weight: 0 });
+      }
+      return { lane, value: Math.max(FOCUS_MIN * usual, value), usual, chance, notes: notes.sort((a, b) => b.weight - a.weight) };
+    });
+    const total = lanes.reduce((a, l) => a + l.value, 0);
+    const usualTotal = lanes.reduce((a, l) => a + l.usual, 0);
+    return {
+      jungler: us[1],
+      lanes: lanes.map(({ lane, value, usual, chance, notes }) => {
+        const share = value / total;
+        const normal = usual / usualTotal;
+        const trend = share >= normal + FOCUS_TREND ? 'more' : share <= normal - FOCUS_TREND ? 'less' : '';
+        return { lane, share, usual: normal, trend, chance, notes: notes.map(({ kind, championId = 0 }) => ({ kind, championId })) };
+      }).sort((a, b) => b.share - a.share),
     };
   }
 
@@ -1612,6 +1696,7 @@
     // A change in log-odds as points around a typical pick (50), on the model's scale
     points: (model, delta) => (has(model) ? Math.round(toScore(index(model), delta) - 50) : 0),
     gamePlan: (args) => (has(args.model) ? gamePlan(args) : null),
+    jungleFocus: (args) => (has(args.model) ? jungleFocus(args) : null),
     lineupRoles,
     personalFor,
   };

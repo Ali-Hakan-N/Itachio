@@ -99,32 +99,6 @@ test('builds: enemy damage buckets by magic share', () => {
   assert.equal(bucketOf([1, 1, 1, 2, 2], magic, [0.3, 0.6]), 'mixed');
 });
 
-test('situational items: an item whose buyers win more against magic damage learns it from the enemy profile', () => {
-  const { analyzeSituations, profiles } = require('../src/model/builds');
-  // Champion 1 top ends with item 3036 or 3072 (same item count). Against an all-magic
-  // team (champion 2) the 3036 buyers win 3 games in 4; otherwise everyone wins half.
-  const ms = Array.from({ length: 2400 }, (_, i) => {
-    const buys = i % 2 === 0;
-    const enemy = Math.floor(i / 2) % 2 === 0 ? 2 : 3;
-    const win = buys && enemy === 2 ? (i % 16 !== 0 ? 1 : 0) : Math.floor(i / 4) % 2;
-    const g = gear(8010, [3031, buys ? 3036 : 3072, 0, 0, 0, 0]);
-    return { w: win, b: [1, 4, 4, 4, 4], r: [enemy, enemy, enemy, enemy, enemy], gb: [g, null, null, null, null], gr: [null, null, null, null, null] };
-  });
-  const sit = analyzeSituations(ms, facts);
-  assert.deepEqual(sit.features, ['magic', 'heal', 'cc', 'assassin']);
-  assert.ok(sit.profile[2][0] > sit.profile[3][0], 'champion 2 deals more magic damage');
-  assert.ok(sit.items[3036][0] > 0, `3036 magic weight ${sit.items[3036]?.[0]}`);
-  assert.ok(!sit.items[3072] || sit.items[3072][0] < sit.items[3036][0]);
-  // Profiles are measured from players' numbers once there are enough games
-  const measured = Array.from({ length: 30 }, () => ({
-    b: [1, 4, 4, 4, 4], r: [2, 3, 3, 3, 3], d: 1800,
-    xb: [[0, 1000, 9000, 5], null, null, null, null], xr: [[100, 0, 0, 60], null, null, null, null],
-  }));
-  const prof = profiles(measured, facts);
-  assert.ok(prof[1][1] > prof[2][1], 'champion 1 heals');
-  assert.ok(prof[2][2] > prof[1][2], 'champion 2 locks down');
-});
-
 test('builds: starting items from the games read with a timeline; item pool of real choices', () => {
   const ms = matches(60, (i) => ({ gear: gear(8010, [3031, i < 30 ? 3072 : 6672, 0, 0, 0, 0]), win: i % 2 }));
   ms.forEach((m, i) => (m.sb = [i % 3 ? [1055, 2003] : [1054, 2003], null, null, null, null]));
@@ -161,7 +135,7 @@ test('build data: a stored match gets its starting items by participant id', () 
   assert.deepEqual(row.sr, [null, null, null, [1055], null]);
 });
 
-test('builds: an item with few timelines does not put the whole core in price order', () => {
+test('builds: purchase orders decide, not the price', () => {
   // Everyone builds 3036 (expensive) before 3031 before 3072 (cheap); 6672 shows up in a few
   // timelines only, sold items and repeat purchases do not move anything
   const cost = { 3031: 3400, 3072: 3000, 3036: 3500, 6672: 3300, 3006: 1100 };

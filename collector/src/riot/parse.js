@@ -101,14 +101,16 @@ function purchaseOrder(timeline) {
 }
 
 /**
- * What a player did to the other team (ITEM_FACTS in model/builds.js names the entries):
- * magic and physical damage to champions, healing done, seconds of crowd control on others,
- * damage taken. Champions' profiles (who heals, who locks you down, who stands in front) come
+ * What a player did: magic and physical damage to champions, healing done, seconds of crowd
+ * control on others, damage taken, damage shielded and health healed on teammates, true damage. Champions' profiles (who heals, who locks you down, who stands in front) come
  * from these.
  */
 function factsOf(p) {
   if (!Number.isFinite(p.magicDamageDealtToChampions)) return null;
-  return [num(p.magicDamageDealtToChampions), num(p.physicalDamageDealtToChampions), num(p.totalHeal), num(p.timeCCingOthers), num(p.totalDamageTaken)];
+  return [
+    num(p.magicDamageDealtToChampions), num(p.physicalDamageDealtToChampions), num(p.totalHeal), num(p.timeCCingOthers), num(p.totalDamageTaken),
+    num(p.totalDamageShieldedOnTeammates), num(p.totalHealsOnTeammates), num(p.trueDamageDealtToChampions),
+  ];
 }
 
 /** Team that took each first objective (OBJECTIVES order): 100, 200 or 0 */
@@ -131,7 +133,8 @@ function patchOf(version) {
 
 /**
  * Returns null for matches that should not count (other queue, remake, missing players).
- * timeline (optional, a separate request): adds every player's starting items.
+ * timeline (optional, a separate request): adds every player's starting items (s) and
+ * purchases in order (o). q is the item in the role quest's slot, where bot lane keeps its boots.
  */
 function parseMatch(match, timeline = null) {
   const info = match?.info;
@@ -144,6 +147,7 @@ function parseMatch(match, timeline = null) {
   const patch = patchOf(info.gameVersion);
   if (!patch) return null;
   const start = timeline ? startingItems(timeline) : null;
+  const bought = timeline ? purchaseOrder(timeline) : null;
 
   return {
     id,
@@ -160,7 +164,9 @@ function parseMatch(match, timeline = null) {
       const g = gearOf(p);
       const s = start?.get(p.participantId);
       const x = factsOf(p);
-      return { c: p.championId, r: ROLE[p.teamPosition] || '', t: p.teamId, w: !!p.win, ...(p.participantId && { i: p.participantId }), ...(x && { x }), ...(l && { l }), ...(g && { g }), ...(s?.length && { s }) };
+      const o = bought?.get(p.participantId);
+      const q = p.roleBoundItem;
+      return { c: p.championId, r: ROLE[p.teamPosition] || '', t: p.teamId, w: !!p.win, ...(p.participantId && { i: p.participantId }), ...(x && { x }), ...(l && { l }), ...(g && { g }), ...(s?.length && { s }), ...(o?.length && { o }), ...(q && { q }) };
     }),
   };
 }

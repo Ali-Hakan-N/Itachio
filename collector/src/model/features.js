@@ -8,10 +8,12 @@
 //   f: first blood, tower, dragon, herald, grubs: 1 blue, -1 red, 0 nobody (newer matches)
 //   g: void grubs taken, [blue, red] (newer matches)
 //   gb / gr: runes, items and spells per role, as riot/parse.js gearOf() (newer matches)
-//   sb / sr: starting items per role (from the match timeline, riot/timelines.js)
+//   sb / sr: starting items per role, ob / or: purchases in order (from the match timeline:
+//            one new match in a few, riot/crawl.js, and riot/timelines.js)
+//   qb / qr: the item in the role quest's slot per role: bot lane's boots (newer matches)
 //   ib / ir: participant id per role, to read the timeline (newer matches)
 //   xb / xr: per role, magic and physical damage to champions, healing, crowd control
-//            seconds, damage taken (riot/parse.js factsOf); d: game length in seconds (newer matches)
+//            seconds, damage taken, ... (riot/parse.js factsOf); d: game length in seconds (newer matches)
 //
 // Features, seen from blue (+1 for blue, -1 for red):
 //   c:<champ>:<role>                 champion strength in a role
@@ -39,6 +41,10 @@ function toCompact(m) {
   const gr = new Array(5).fill(null);
   const sb = new Array(5).fill(null);
   const sr = new Array(5).fill(null);
+  const ob = new Array(5).fill(null);
+  const or = new Array(5).fill(null);
+  const qb = new Array(5).fill(0);
+  const qr = new Array(5).fill(0);
   const xb = new Array(5).fill(null);
   const xr = new Array(5).fill(null);
   const ib = new Array(5).fill(0);
@@ -53,6 +59,8 @@ function toCompact(m) {
     (p.t === 100 ? lb : lr)[i] = p.l || null;
     (p.t === 100 ? gb : gr)[i] = p.g || null;
     (p.t === 100 ? sb : sr)[i] = p.s || null;
+    (p.t === 100 ? ob : or)[i] = p.o || null;
+    (p.t === 100 ? qb : qr)[i] = p.q || 0;
     (p.t === 100 ? xb : xr)[i] = p.x || null;
     (p.t === 100 ? ib : ir)[i] = p.i || 0;
     if (p.t === 100) blueWon = p.w;
@@ -67,6 +75,8 @@ function toCompact(m) {
   if (m.grubs) out.g = m.grubs;
   if (gb.some(Boolean) || gr.some(Boolean)) Object.assign(out, { gb, gr });
   if (sb.some(Boolean) || sr.some(Boolean)) Object.assign(out, { sb, sr });
+  if (ob.some(Boolean) || or.some(Boolean)) Object.assign(out, { ob, or });
+  if (qb.some(Boolean) || qr.some(Boolean)) Object.assign(out, { qb, qr });
   if (m.dur && (xb.some(Boolean) || xr.some(Boolean))) Object.assign(out, { xb, xr, d: m.dur });
   if (ib.every(Boolean) && ir.every(Boolean)) Object.assign(out, { ib, ir });
   return out;

@@ -1,5 +1,6 @@
-// Build data, read after the general crawl: starting items from match timelines (a second
-// request per match, so it waits until the matches themselves are in). Stored matches of
+// Build data, read after the general crawl: starting items and purchase order from match
+// timelines (a second request per match). The crawl itself reads one new match in a few this
+// way (crawl.js); with time left, the others follow here. Stored matches of
 // the patch that know their players' participant ids (ib/ir) and have no starting items
 // yet are read newest first, every region in parallel, until the deadline or MAX_PER_RUN.
 // Results go next to the matches (model/index.js storeStarts) and reach the builds with

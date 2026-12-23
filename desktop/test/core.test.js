@@ -286,8 +286,8 @@ test('build: with the three auto options on, once all ten picks are locked, rune
   assert.ok(sets[2].itemSets.some((x) => x.uid === 'mine'), 'other item sets kept');
   const itemSet = sets[2].itemSets.find((x) => x.associatedChampions?.[0] === 103);
   assert.ok(itemSet.blocks.some((x) => x.type === 'Starting Items' && x.items.map((i) => i.id).join(',') === '1055,2003'));
-  assert.ok(itemSet.blocks.some((x) => x.type === 'Boots' && x.items[0].id === '3020'));
-  assert.ok(itemSet.blocks.some((x) => x.type === 'Core' && x.items[0].id === '6655'));
+  assert.ok(itemSet.blocks.some((x) => x.type.startsWith('3. ') && x.items[0].id === '3020'));
+  assert.ok(itemSet.blocks.some((x) => x.type.startsWith('1. ') && x.items[0].id === '6655'));
   const spells = sent.find((x) => x[1] === '/lol-champ-select/v1/session/my-selection');
   assert.deepEqual(spells[2], { spell1Id: 14, spell2Id: 4 }, 'Flash stays on its key');
   const count = sent.length;
@@ -352,21 +352,27 @@ test('last game: the summary keeps the final draft and every player\'s numbers u
   assert.equal(core.state.lastGame, null);
 });
 
-test('situational items: picked from the champion\'s choices by what they add against this enemy team', () => {
-  const { situationalItems } = require('../src/main/core');
-  const sit = {
-    features: ['magic', 'heal', 'cc', 'assassin'],
-    center: [0, 0, 0, 0],
-    // 10 and 11 (healers, one magic), 20 and 21 (physical)
-    profile: { 10: [1, 2, 0, 0], 11: [-1, 2, 0, 0], 20: [-1, 0, 0, 0], 21: [-1, 0, 0, 0] },
-    items: { 3165: [0, 0.01, 0, 0], 3075: [-0.01, 0.005, 0, 0], 4401: [0.012, 0, 0, 0], 3031: [0, 0.05, 0, 0] },
+test('build: the item set follows the order for this enemy team, with the reasons in its titles', async () => {
+  const { core, sent, build } = await buildCore({});
+  // Item 3157 is usually second; this enemy team (mock draft: 86 is ours, 64 theirs) makes 3165 worth more
+  const enemies = core.state.draft.enemy.map((p) => p.championId);
+  const none = [500, 500, 0, 0, 0, 0, 0, 0];
+  core.state.gameData = { perks: {}, summoner: {}, items: { 6655: 'Luden', 3157: 'Zhonya', 3165: 'Morello', 3135: 'Void' } };
+  core.state.responses = {
+    features: ['magic', 'heal', 'cc', 'assassin', 'tank', 'attack', 'shield'],
+    profile: Object.fromEntries([[1, none], [2, none], [3, none], ...enemies.map((c, i) => [c, i ? none : [500, 500, 50, 0, 0, 0, 0, 0]])]),
+    scale: { mean: [0.5, 0, 0, 0, 0, 0, 0], sd: [1, 20, 1, 1, 1, 1, 1] },
+    items: { 3165: [0, 0.5, 0, 0, 0, 0, 0] }, answers: { 3165: [[1, 1]] }, exclusive: [],
   };
-  const build = { items: { core: [3031], pool: [3031, 3165, 3075, 4401] } };
-  const healers = situationalItems(build, [10, 11, 20, 21, 20], sit);
-  assert.deepEqual(healers.map((x) => x.id), [3075, 3165], 'core items are not repeated; magic resist is not worth it');
-  assert.deepEqual(healers[0].reasons, ['physical damage', 'healing']);
-  assert.deepEqual(situationalItems(build, [20, 21, 20, 21, 20], sit).map((x) => x.id), [3075]);
-  assert.deepEqual(situationalItems(build, [20], null), []);
+  core.state.builds['103:middle:any'] = { ...build, items: { ...build.items,
+    slots: [[[6655, 0.9]], [[3157, 0.4], [3165, 0.2]], [[3135, 0.3]]], shoes: [[3020, 0.8]], bootsAt: 1, odds: [[3165, 0.2]], path: [{ id: 6655, parts: [3802] }] } };
+  const pick = core.buildFor();
+  assert.deepEqual(pick.steps.map((s) => s.id), [6655, 3020, 3165, 3157]);
+  assert.deepEqual(pick.steps[2].reasons, [{ text: 'healing', champions: [enemies[0]] }]);
+  await core.applyBuild(['items']);
+  const set = sent.find((x) => x[1].startsWith('/lol-item-sets/'))[2].itemSets.find((x) => x.associatedChampions?.[0] === 103);
+  assert.deepEqual(set.blocks[1], { type: '1. Luden', items: [{ id: '3802', count: 1 }, { id: '6655', count: 1 }] });
+  assert.equal(set.blocks[3].type, '3. Morello · vs healing');
 });
 
 test('pick order swap: posts the action for a swap of this session only', async () => {
