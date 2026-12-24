@@ -130,10 +130,11 @@
   const NEW_ROLE = 0.5; // standard deviations lost on a role a known player never plays
   const ROLE_CHOICE = 0.3; // standard deviations for the roles a player chose (Team tab) or queued for
   const ROLE_EVIDENCE_GAMES = 250; // games of a champion in a role at which the model is trusted about 63% on it
-  const PICK_BLIND = { top: 12, middle: 11, jungle: 3, bottom: 3, utility: 1 }; // points of exposure to a counter while the opponent is unseen
-  const PICK_COUNTER_MIN = { top: 0.6, middle: 0.6 }; // solo lanes keep the counter pick however narrow the pool: at least this share of their exposure counts
-  const PICK_EAGER = 40; // points per slot of waiting once the opponent is on the board: that role always picks next
-  const PICK_SURE = 0.6; // chance that an enemy pick is the lane opponent, from which it counts as on the board (a flex pick may still go elsewhere)
+  const PICK_BLIND = { top: 18, middle: 17, bottom: 5, jungle: 5, utility: 4 }; // points of exposure to a counter while the opponent is unseen: every role wants to answer, top and mid most
+  const PICK_COUNTER_MIN = { top: 0.6, middle: 0.6, jungle: 0.5, bottom: 0.5, utility: 0.5 }; // share of the exposure that counts however narrow the pool
+  const PICK_EAGER = { top: 60, middle: 60, jungle: 40, bottom: 40, utility: 40 }; // points per slot of waiting once the opponent is on the board: that role picks next, top and mid first when several are shown
+  const PICK_SHOWN = [0.5, 0.8]; // chance that an enemy pick is the lane opponent: on the board from the first (more likely than not), for certain from the second
+  const PICK_BOT_PARTNER = 0.5; // how much the other half of the enemy bot lane counts as our bot or support's opponent
   const PICK_TRADE = 0.5; // points per slot of distance from the client's order
   const HISTORY_PRIOR = 2; // games of each result a team's record against a champion starts from
   const HISTORY_CONFIDENCE = 4; // games at which the record counts half
@@ -910,15 +911,16 @@
    * A pick order planned slot by slot. remaining: the teammates still to pick, in the
    * client's order ({ p: { cellId, position }, poolDepth }); sequence: pickSequence of the
    * draft. Every (player, slot) pair has a cost in points:
-   *   blind risk   how exposed the role is to a counter (PICK_BLIND, top and mid most) while
-   *                its opponent is still unseen: the chance the opponent has shown by that slot
-   *                comes from the enemy picks that happen before it
-   *   pool         the exposure is scaled by counterValue: a narrow pool gains little from
-   *                waiting. Top and mid keep at least PICK_COUNTER_MIN of theirs: the solo lanes
-   *                decide on the counter pick, so they stay behind the other roles, and the pool
-   *                only settles who of the two waits longer
-   *   eagerness    an opponent already on the board (PICK_SURE) is countered right away: those
-   *                roles always go first (PICK_EAGER points per slot outweigh the rest)
+   *   blind risk   how exposed the role is to a counter (PICK_BLIND: every role, top and mid
+   *                most) while its opponent is still unseen: the chance the opponent has shown
+   *                by that slot comes from the enemy picks that happen before it
+   *   pool         the exposure is scaled by counterValue: a narrow pool gains less from
+   *                waiting, but every role keeps at least PICK_COUNTER_MIN of its own. Top and
+   *                mid stay behind the other roles; the pool settles who of the two waits longer
+   *   eagerness    an opponent on the board (PICK_SHOWN) is countered right away, in every role:
+   *                picking an unseen lane instead would only offer the enemy a counter. When
+   *                several opponents are shown, top and mid answer first (PICK_EAGER). In the bot
+   *                lane the direct opponent counts in full, their partner by PICK_BOT_PARTNER
    *   trade        a small cost per slot of distance from the client's order, so it only
    *                moves people when it pays
    * Returns { order: cell ids, costOf(order) } with the cheapest assignment; costOf lets the
@@ -932,8 +934,8 @@
       : (enemyPicks.some((p) => ROLE_INDEX[asPick(p).position] === role) ? 1 : 0));
     const visible = (position) => {
       const role = ROLE_INDEX[position];
-      if (role === ROLE_INDEX.bottom || role === ROLE_INDEX.utility) return Math.min(1, roleProbability(ROLE_INDEX.bottom) + roleProbability(ROLE_INDEX.utility));
-      return Math.min(1, roleProbability(role));
+      const partner = role === ROLE_INDEX.bottom ? ROLE_INDEX.utility : role === ROLE_INDEX.utility ? ROLE_INDEX.bottom : null;
+      return Math.min(1, roleProbability(role) + (partner === null ? 0 : PICK_BOT_PARTNER * roleProbability(partner)));
     };
     const pending = sequence.filter((x) => !x.ally && !x.completed);
     const slotRound = (cellId) => sequence.find((x) => x.ally && !x.completed && x.cellId === cellId)?.round;
@@ -947,9 +949,9 @@
       const { r, home } = byCell.get(cellId);
       const now = visible(r.p.position);
       const seen = now + (1 - now) * slots[slot];
-      const blind = (PICK_BLIND[r.p.position] ?? 3) * Math.max(PICK_COUNTER_MIN[r.p.position] ?? 0, counterValue(r.poolDepth));
-      const shown = Math.max(0, now - PICK_SURE) / (1 - PICK_SURE);
-      return blind * (1 - seen) + PICK_EAGER * shown * slot + PICK_TRADE * Math.abs(home - slot);
+      const blind = (PICK_BLIND[r.p.position] ?? 5) * Math.max(PICK_COUNTER_MIN[r.p.position] ?? 0, counterValue(r.poolDepth));
+      const shown = Math.min(1, Math.max(0, now - PICK_SHOWN[0]) / (PICK_SHOWN[1] - PICK_SHOWN[0]));
+      return blind * (1 - seen) + (PICK_EAGER[r.p.position] ?? 40) * shown * slot + PICK_TRADE * Math.abs(home - slot);
     };
     const costOf = (order) => order.reduce((sum, cellId, slot) => sum + cost(cellId, slot), 0);
     let best = null;

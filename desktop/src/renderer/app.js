@@ -809,7 +809,6 @@ function pickOrderHtml(d) {
   return `
     <div class="pick-order">
       <h3 class="sub" title="Ordered by role and enemy locks; hovers do not change it">Pick Order</h3>
-      <p class="sub-note">Safe roles pick first, Top and Mid wait for the counter. A lane opponent already shown is countered next.</p>
       <ol>${suggested.map((r) => `<li title="${esc(ROLE_NAME[r.p.position])}">${roleGlyph(r.p.position)}${r.championId ? champImg(r.championId, 's') : ''}<b>${esc(nameOf(r.p))}</b></li>`).join('')}</ol>
       ${trades.slice(0, 2).map(([a, b]) => `<p class="trade" title="Suggested pick trade">Swap <b>${esc(nameOf(a))}</b>${icon('swap')}<b>${esc(nameOf(b))}</b></p>`).join('')}
     </div>`;
