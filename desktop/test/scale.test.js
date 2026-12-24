@@ -12,11 +12,13 @@ test('scale: one, two and three standard deviations of strength score 67, 80 and
   assert.equal(Math.round(50 + points(3)), 89);
 });
 
-test('scale: the personal effect is about 10 points at most, a main\'s about 15', () => {
-  const normal = points(SCALE.PERSONAL_CAP);
-  const main = points(SCALE.PERSONAL_CAP * (1 + SCALE.MAIN_CAP_GAIN));
-  assert.ok(normal >= 9 && normal <= 11, `normal ${normal}`);
-  assert.ok(main >= 14 && main <= 16, `main ${main}`);
+test('scale: comfort gains about 8 points at most, a main about 11, and costs about 10', () => {
+  const loss = points(SCALE.PERSONAL_CAP);
+  const normal = points(SCALE.PERSONAL_CAP * SCALE.PERSONAL_GAIN);
+  const main = points(SCALE.PERSONAL_CAP * (1 + SCALE.MAIN_CAP_GAIN) * SCALE.PERSONAL_GAIN);
+  assert.ok(loss >= 9 && loss <= 11, `loss ${loss}`);
+  assert.ok(normal >= 7 && normal <= 9, `normal ${normal}`);
+  assert.ok(main >= 10 && main <= 12, `main ${main}`);
   // Never more than a standard deviation of champion strength
   assert.ok(SCALE.PERSONAL_CAP * (1 + SCALE.MAIN_CAP_GAIN) <= 1);
 });

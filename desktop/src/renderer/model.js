@@ -29,8 +29,8 @@
 // season value toward its own by games / (games + PERSONAL_SHIFT_PRIOR). That counts
 // PERSONAL_WEIGHT, less PERSONAL_COUNTERED of it once the lane opponent is on the board
 // (then the matchup decides more), under a soft cap of PERSONAL_CAP standard deviations
-// of strength (cap × tanh(x / cap), about 10 points; a main up to 1.5 times that): a
-// nudge, never what makes a pick on its own. In a list, at most COMFORT_SLOTS of the first
+// of strength (cap × tanh(x / cap); a main up to 1.3 times that). A gain then counts
+// PERSONAL_GAIN (about 8 points at most, a main 11), a loss in full: a nudge, never what makes a pick on its own. In a list, at most COMFORT_SLOTS of the first
 // COMFORT_TOP picks may be there only by comfort (diversify); scores stay as they are.
 //
 // Composition (comp): every champion has learned style numbers u (collector comp.js); a
@@ -119,7 +119,8 @@
   const LANE_FORGIVEN = 0.4; // and at most this share of it
   const COUNTER_COMFORT = 0.6; // share of the player's gain lost on a fully countered pick
   const PERSONAL_CAP = 0.6; // in standard deviations of strength: about 10 points at most (soft)
-  const MAIN_CAP_GAIN = 0.5; // a main at full mastery may reach 1.5 times PERSONAL_CAP
+  const MAIN_CAP_GAIN = 0.3; // a main at full mastery may reach 1.3 times PERSONAL_CAP
+  const PERSONAL_GAIN = 0.8; // share of a positive effect that counts: playing a champion a lot or well helps less than the draft does; a negative effect stays whole
   const PERSONAL_SHIFT_PRIOR = 20; // games before patch or team statistics replace the season's
   const PERSONAL_COUNTERED = 0.4; // share of the personal effect left to the matchup once the lane opponent is known
   const COMFORT_TOP = 5; // the first picks of a list, where comfort may not take every place
@@ -761,7 +762,7 @@
   // The patch and team statistics are games of the season too: they do not add to it, they
   // move it toward their own value by how many games back them (PERSONAL_SHIFT_PRIOR).
   const PERSONAL_DEFAULTS = {
-    weight: PERSONAL_WEIGHT, cap: PERSONAL_CAP, mainGain: MAIN_CAP_GAIN,
+    weight: PERSONAL_WEIGHT, cap: PERSONAL_CAP, mainGain: MAIN_CAP_GAIN, gain: PERSONAL_GAIN,
     shiftPrior: PERSONAL_SHIFT_PRIOR, countered: PERSONAL_COUNTERED, merge: 'shift', soft: true,
   };
   /**
@@ -793,11 +794,12 @@
     // Comfort matters most in a blind pick; once the lane opponent is on the board the
     // matchup takes over part of it
     const x = o.weight * (1 - o.countered * laneKnown) * sum;
-    if (!Number.isFinite(o.cap)) return { delta: x, games };
+    const reward = (delta) => (delta > 0 ? o.gain * delta : delta);
+    if (!Number.isFinite(o.cap)) return { delta: reward(x), games };
     const cap = o.cap * sd * (1 + o.mainGain * mainMastery(personal, championId, role));
     // Soft cap: big effects flatten out instead of all sitting at the same ceiling
     const delta = o.soft ? cap * Math.tanh(x / cap) : Math.max(-cap, Math.min(cap, x));
-    return { delta, games };
+    return { delta: reward(delta), games };
   }
 
   function personalize(ix, row, personal) {
@@ -1704,7 +1706,7 @@
   };
 
   // The constants behind the score scale, for the tests that keep the comments honest
-  const SCALE = { SPREAD, PERSONAL_CAP, MAIN_CAP_GAIN, PERSONAL_COUNTERED, BAN_UNIT, LANE_CALL, COMFORT_TOP, COMFORT_SLOTS };
+  const SCALE = { SPREAD, PERSONAL_CAP, PERSONAL_GAIN, MAIN_CAP_GAIN, PERSONAL_COUNTERED, BAN_UNIT, LANE_CALL, COMFORT_TOP, COMFORT_SLOTS };
   const strengthSd = (model) => index(model).sd;
   const api = { recommend, evaluate, recommendBans, guessRoles, gamePlan, winChance, winParts, personalFor, personalDelta, strengthSd, lineupRoles, Engine, ROLES, SCALE };
   if (typeof module === 'object' && module.exports) module.exports = api;

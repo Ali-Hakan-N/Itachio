@@ -161,7 +161,7 @@ function finish(r) {
 function defaultVariants() {
   const out = [
     { name: 'none (draft only)', options: null },
-    { name: 'v1.11: sources summed, hard cap 1.5 SD', options: { merge: 'sum', soft: false, cap: 1.5, mainGain: 1 } },
+    { name: 'v1.11: sources summed, hard cap 1.5 SD', options: { merge: 'sum', soft: false, cap: 1.5, mainGain: 1, gain: 1 } },
     { name: 'current', options: {} },
   ];
   for (const cap of [0.3, 0.6, 1, 1.5, Infinity]) {
