@@ -39,6 +39,8 @@ After the game, **Draft Assistant** shows a summary: the result, the draft's win
 
 **Season Stats**, **Patch Stats** and **Lineup Stats** show each teammate's champion statistics for this season, for this patch, and for games played as a full team of five.
 
+**Role Planner** says who should play which role, and why. Pick any one to five teammates at the top. Every role shows the player, their most played champions there and the reasons; the table on the right shows how well each of them does on every role. Click a number in it to hold that player on that role, and the others are arranged around them. **Options** shows the next best line-ups and how far behind they are.
+
 **Match History** lists your ranked games of the season with both teams in role order. Use the menu to see a teammate's games. **Clear History** hides your games so far from the list; your champion statistics stay as they are.
 
 **Options** (the red seal at the top right) has two tabs. **General** lets you start Itachio with Windows. **Draft** lets you turn on auto-apply for runes, summoner spells and the item set, each on its own, and **Auto pick order swap** (on unless you turn it off): Itachio asks the teammate the suggested pick order trades with for the swap, and accepts a teammate's swap when it matches the suggestion. When both players have it on they swap by themselves; a teammate without Itachio just gets a normal swap request.

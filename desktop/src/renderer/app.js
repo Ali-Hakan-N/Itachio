@@ -39,6 +39,7 @@ let screen = 'loading'; // loading | config | login | profile | team | main
 let configError = null;
 // Whose champion statistics are shown (default: me), from which games, and for the team
 // games which line-up of team members
+const rolesUi = { held: {}, option: 0 }; // roles fixed by hand, and which of the options is shown
 const statsUi = { player: null, source: 'season', lineup: null, sort: 'delta', descending: true };
 const STAT_SOURCES = [
   ['season', 'Season'], // the player's ranked games of the season
@@ -214,6 +215,7 @@ api.onState((partial) => {
   if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'laneLeads', 'scout', 'lastGame'].some((k) => k in partial)) renderMain();
   if (tab === 'players' && ['scout', 'model', 'lcu', 'draft'].some((k) => k in partial) && ('scout' in partial || 'model' in partial || !S.scout)) renderMain();
   if (tab === 'team' && ('members' in partial || 'pools' in partial || 'team' in partial || 'me' in partial)) renderMain();
+  if (tab === 'roles' && ['playerStats', 'members', 'model'].some((k) => k in partial)) renderMain();
   if (tab === 'champions' && ('playerStats' in partial || 'members' in partial || 'model' in partial)) renderMain();
 });
 api.onSaved((info) => {
@@ -277,6 +279,7 @@ Object.assign(ICONS, {
 Object.assign(ICONS, {
   pool: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><path d="M14 17l2.5 2.5L21 14"/>',
   all: '<circle cx="6" cy="6" r="1.6"/><circle cx="12" cy="6" r="1.6"/><circle cx="18" cy="6" r="1.6"/><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="6" cy="18" r="1.6"/><circle cx="12" cy="18" r="1.6"/><circle cx="18" cy="18" r="1.6"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/>',
 });
 const glyph = (name, title) => `<span class="gl" title="${esc(title)}" role="img" aria-label="${esc(title)}">${icon(name)}</span>`;
@@ -291,6 +294,7 @@ const MENU = [
     { tab: 'champions', src: 'season', label: 'Season Stats', icon: 'calendar' },
     { tab: 'champions', src: 'history', label: 'Patch Stats', icon: 'layers' },
     { tab: 'champions', src: 'team', label: 'Lineup Stats', icon: 'users' },
+    { tab: 'roles', label: 'Role Planner', icon: 'shuffle' },
     { tab: 'history', label: 'Match History', icon: 'clock' },
   ] },
   { id: 'team', title: 'Team', items: [{ tab: 'team', label: 'Roster', icon: 'shield' }] },
@@ -512,6 +516,7 @@ function renderMain() {
     players: ['対戦者', 'Players'],
     champions: ['統計', `Champion Stats · ${sourceName}`],
     team: ['編成', 'Roster'],
+    roles: ['配置', 'Role Planner'],
     history: ['戦績', 'Match History'],
     pool: ['候補', 'Champion Pool'],
   };
@@ -529,6 +534,7 @@ function renderMain() {
   if (tab === 'players') renderPlayers();
   if (tab === 'champions') renderChampions();
   if (tab === 'team') renderTeam();
+  if (tab === 'roles') renderRoles();
   if (tab === 'history') renderHistory();
   if (tab === 'pool') renderPool();
 }
@@ -1078,7 +1084,7 @@ function lineupRolesHtml() {
       <h3>Lineup Roles ${close ? '<small title="Top options score within 3 points">close</small>' : ''}</h3>
       ${order(best).map(row).join('')}
       ${others.length ? `<details><summary>Alternatives</summary>${others.map((o) => `
-        <div class="lr-alt">${order(o).map((p) => `<span title="${esc(ROLE_NAME[p.role])}">${roleGlyph(p.role)}${esc(nickOf(p.id))}</span>`).join('')}<b class="down">${o.total - best.total}</b></div>`).join('')}</details>` : ''}
+        <div class="lr-alt">${order(o).map((p) => `<span title="${esc(ROLE_NAME[p.role])}">${roleGlyph(p.role)}${esc(nickOf(p.id))}</span>`).join('')}<b class="down">${signedPoints(-o.behind)}</b></div>`).join('')}</details>` : ''}
     </div>`;
 }
 // ---------- Comp: what each team is turning into ----------
@@ -1526,6 +1532,123 @@ function renderChampions() {
     };
   }
   attachLineupPicker();
+}
+
+// ---------- Role planner ----------
+const signedPoints = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`;
+const heatOf = (n) => (n >= 12 ? 'h2' : n >= 4 ? 'h1' : n <= -12 ? 'l2' : n <= -4 ? 'l1' : '');
+const avatar = (id) => `<span class="rp-avatar tone-${(S.members || []).findIndex((m) => m.id === id) % 7}" aria-hidden="true">${esc(nickOf(id).slice(0, 1).toUpperCase())}</span>`;
+
+// The players chosen last time; at first the five we played with the most
+function plannedPlayers() {
+  const members = (S.members || []).map((m) => m.id);
+  const saved = store.get('roles.players', null);
+  if (Array.isArray(saved)) return saved.filter((id) => members.includes(id));
+  const lineups = Object.entries(S.playerStats?.[S.me?.id]?.team || {}).sort((a, b) => gamesOf(b[1]) - gamesOf(a[1]));
+  const five = (lineups[0]?.[0] || '').split(',').filter((id) => members.includes(id));
+  return five.length === 5 ? five : members.slice(0, 5);
+}
+
+function renderRoles() {
+  const members = S.members || [];
+  const chosen = plannedPlayers();
+  const held = Object.fromEntries(Object.entries(rolesUi.held).filter(([id]) => chosen.includes(id)));
+  const result = Engine.lineupRoles({
+    model: S.model, playerStats: S.playerStats, min: 1, fixed: held,
+    members: members.filter((m) => chosen.includes(m.id)).map((m) => ({ id: m.id, roles: m.roles || [] })),
+  });
+  const shown = result?.options[rolesUi.option] || result?.options[0];
+  const full = chosen.length >= 5;
+  const picker = `
+    <div class="rp-picker" role="group" aria-label="Players">
+      ${members.map((m) => {
+        const on = chosen.includes(m.id);
+        return `<button type="button" class="rp-player ${on ? 'on' : ''}" data-player="${esc(m.id)}" aria-pressed="${on}" ${!on && full ? 'disabled' : ''}>${avatar(m.id)}<b>${esc(m.nickname)}</b></button>`;
+      }).join('')}
+      <span class="rp-count ${full ? 'full' : ''}">${chosen.length}<i>/5</i></span>
+    </div>`;
+
+  const row = ([role, name]) => {
+    const pick = shown.picks.find((p) => p.role === role);
+    const lane = `<div class="rp-lane">${roleGlyph(role)}<span>${name}</span></div>`;
+    if (!pick) return `<article class="rp-row open">${lane}<span class="rp-open">Open</span></article>`;
+    const why = RolePlan.reasons({ pick, cells: result.cells[pick.id], picks: shown.picks, nameOf: nickOf, held });
+    return `
+      <article class="rp-row">
+        ${lane}
+        <div class="rp-who">${avatar(pick.id)}<span><b>${esc(nickOf(pick.id))}</b><small>${pick.games ? `${pick.games} game${pick.games === 1 ? '' : 's'} · ${winRate(pick)}%` : 'No games'}</small></span></div>
+        <div class="rp-champs">${pick.champions.map((c) => champImg(c, 's')).join('')}</div>
+        <ul class="rp-why">${why.map((text) => `<li>${PlanText.html(text, esc)}</li>`).join('')}</ul>
+        <b class="rp-points ${heatOf(pick.points)}">${signedPoints(pick.points)}</b>
+      </article>`;
+  };
+
+  const option = (o, i) => `
+    <button type="button" class="rp-option ${o === shown ? 'on' : ''}" data-option="${i}" aria-pressed="${o === shown}">
+      <span>${ROLES.map(([role, name]) => {
+        const p = o.picks.find((x) => x.role === role);
+        const moved = p && i && result.options[0].picks.find((x) => x.role === role)?.id !== p.id;
+        return `<i class="${moved ? 'moved' : ''}" title="${name}">${roleGlyph(role)}${p ? esc(nickOf(p.id)) : '–'}</i>`;
+      }).join('')}</span>
+      <b>${i ? signedPoints(-o.behind) : 'Best'}</b>
+    </button>`;
+
+  const cell = (id, role, name) => {
+    const c = result.cells[id][role];
+    const on = shown.picks.some((p) => p.id === id && p.role === role);
+    const lock = held[id] === role;
+    const about = `${nickOf(id)}, ${name}: ${c.games ? `${c.games} games, ${winRate(c)}% won` : 'no games'}${c.costs ? `, costs the team ${c.costs}` : ''}`;
+    return `<button type="button" class="rp-cell ${heatOf(c.points)} ${on ? 'on' : ''} ${lock ? 'held' : ''}" data-hold="${esc(id)}" data-role="${role}" aria-pressed="${lock}" title="${esc(about)}" aria-label="${esc(about)}">${lock ? icon('lock') : ''}${signedPoints(c.points)}</button>`;
+  };
+
+  $view.innerHTML = `
+    <div class="rp">
+      ${picker}
+      ${!result ? '<p class="note">No players selected.</p>' : `
+      <div class="rp-body">
+        <section class="rp-board" aria-label="Roles">${ROLES.map(row).join('')}</section>
+        <aside class="rp-side">
+          <section class="rp-card">
+            <h3>Every Role<small>Click to hold</small>${Object.keys(held).length ? '<button type="button" class="link" id="rpClear">Clear</button>' : ''}</h3>
+            <div class="rp-grid">
+              <span></span>${ROLES.map(([role]) => roleGlyph(role)).join('')}
+              ${shown.picks.map((p) => p.id).map((id) => `<b>${esc(nickOf(id))}</b>${ROLES.map(([role, name]) => cell(id, role, name)).join('')}`).join('')}
+            </div>
+          </section>
+          ${result.options.length > 1 ? `
+          <section class="rp-card">
+            <h3>Options${result.margin < 3 ? '<small>Close call</small>' : ''}</h3>
+            ${result.options.map(option).join('')}
+          </section>` : ''}
+        </aside>
+      </div>`}
+    </div>`;
+
+  $view.querySelector('.rp').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.player) {
+      const id = b.dataset.player;
+      store.set('roles.players', chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
+      rolesUi.held = Object.fromEntries(Object.entries(held).filter(([x]) => x !== id));
+      rolesUi.option = 0;
+    } else if (b.dataset.hold) {
+      const { hold: id, role } = b.dataset;
+      // One player per role: holding someone here lets go of whoever was held here
+      rolesUi.held = Object.fromEntries(Object.entries(held).filter(([x, r]) => x !== id && r !== role));
+      if (held[id] !== role) rolesUi.held[id] = role;
+      rolesUi.option = 0;
+    } else if (b.dataset.option) rolesUi.option = Number(b.dataset.option);
+    else if (b.id === 'rpClear') {
+      rolesUi.held = {};
+      rolesUi.option = 0;
+    }
+    // The same control keeps the focus after the page is drawn again
+    const same = ['player', 'option'].filter((k) => b.dataset[k]).map((k) => `[data-${k}="${CSS.escape(b.dataset[k])}"]`)[0]
+      || (b.dataset.hold && `[data-hold="${CSS.escape(b.dataset.hold)}"][data-role="${b.dataset.role}"]`);
+    renderRoles();
+    if (same) $view.querySelector(same)?.focus({ preventScroll: true });
+  };
 }
 
 // ---------- Champion pool ----------

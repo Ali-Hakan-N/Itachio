@@ -1587,13 +1587,18 @@
    * weighted: the season, this patch, and the games with exactly this line-up (the heaviest,
    * the same five on the same roles). Each source gives the games-weighted champion delta
    * (shrunk by ROLE_PRIOR games), how much of their games the role is, and the depth of their
-   * pool in it. The best of all 120 assignments wins; points are on the model's scale.
-   * Returns { options: [{ total, picks: [{ id, role, points, games, champions, parts }] }], margin } or null.
+   * pool in it. The best assignment of all wins; points are on the model's scale.
+   * min: fewer than five players leave roles open. fixed: { playerId: role } holds them there.
+   * Returns { options: [{ behind, picks: [{ id, role, ...cell }] }], margin, cells } or null:
+   * behind and margin are points of the whole team, cells[playerId][role] is
+   * { points, games, wins, share, form, depth, chosen, champions, parts, costs }, costs being
+   * what the team loses at least when the player goes there.
    */
-  function lineupRoles({ model, members, playerStats }) {
-    if (!Array.isArray(members) || members.length !== 5) return null;
+  function lineupRoles({ model, members, playerStats, min = 5, fixed = {} }) {
+    if (!Array.isArray(members) || members.length < Math.max(1, min) || members.length > 5) return null;
     const sd = has(model) ? index(model).sd : 0.1;
     const toPoints = (x) => Math.round(50 * Math.tanh((SPREAD * x) / sd));
+    const apart = (x) => Math.round((50 * SPREAD * x) / sd);
     const key = members.map((m) => m.id).sort().join(',');
     const WEIGHT = { season: 1, history: 0.8, team: 1.6 };
 
@@ -1602,6 +1607,8 @@
       const parts = {};
       let sum = 0;
       let weight = 0;
+      const facts = { games: 0, wins: 0, share: 0, form: 0, depth: 0 }; // of the source with the most games
+      let most = 0;
       const seen = new Map(); // champion -> games, to show their most played
       for (const source of ['season', 'history', 'team']) {
         const src = source === 'team' ? own.team?.[key] : own[source];
@@ -1611,13 +1618,17 @@
         const here = all.filter(([k]) => k.split(':')[1] === role).map(([k, e]) => ({ championId: Number(k.split(':')[0]), ...e }));
         const games = here.reduce((a, e) => a + e.games, 0);
         let value;
+        const depth = poolDepth(here);
+        const delta = here.reduce((a, e) => a + e.games * e.delta, 0) / (games + ROLE_PRIOR);
+        if (total > most) {
+          most = total;
+          Object.assign(facts, { games, wins: here.reduce((a, e) => a + (e.wins || 0), 0), share: games / total, form: toPoints(delta), depth: Math.round(depth) });
+        }
         if (!games) {
           // Known player, never on this role: what an unplayed champion costs, and a part for the role itself
           value = (src.unplayed || 0) - (total >= 10 ? NEW_ROLE * sd * (total / (total + 10)) : 0);
         } else {
-          const delta = here.reduce((a, e) => a + e.games * e.delta, 0) / (games + ROLE_PRIOR);
           const share = (games / total - 0.2) / 0.4;
-          const depth = poolDepth(here);
           value = delta + ROLE_EXPERIENCE * sd * Math.max(-0.5, Math.min(1, share)) + POOL_DEPTH * sd * (Math.min(depth, 5) - 2) / 3;
         }
         parts[source] = { points: toPoints(value), games };
@@ -1630,25 +1641,29 @@
       if (chosen.length) value += (chosen.includes(role) ? 1 : -1) * ROLE_CHOICE * sd;
       if ((m.preferences || []).includes(role)) value += ROLE_CHOICE * 0.5 * sd;
       const champions = [...seen].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => id);
-      return { value, parts, games: Object.values(parts).reduce((a, p) => Math.max(a, p.games), 0), champions };
+      return { value, points: toPoints(value), ...facts, chosen: chosen.length ? chosen.includes(role) : null, champions, parts };
     };
 
     const cells = members.map((m) => ROLES.map((role) => cell(m, role)));
-    const ranked = PERMUTATIONS
+    const held = members.map((m) => ROLES.indexOf(fixed[m.id]));
+    const seats = new Map(PERMUTATIONS.map((perm) => perm.slice(0, members.length)).map((seat) => [seat.join(), seat]));
+    const all = [...seats.values()]
       .map((perm) => ({ perm, total: perm.reduce((a, r, i) => a + cells[i][r].value, 0) }))
       .sort((a, b) => b.total - a.total);
+    const ranked = all.filter(({ perm }) => perm.every((r, i) => held[i] < 0 || held[i] === r));
+    if (!ranked.length) return null;
+    const costs = (i, r) => apart(all[0].total - all.find(({ perm }) => perm[i] === r).total);
+    const told = cells.map((row, i) => row.map(({ value: _, ...cell }, r) => ({ ...cell, costs: costs(i, r) })));
     const options = ranked.slice(0, 3).map(({ perm, total }) => ({
-      total: toPoints(total / 5) * 5,
-      picks: perm.map((r, i) => ({
-        id: members[i].id,
-        role: ROLES[r],
-        points: toPoints(cells[i][r].value),
-        games: cells[i][r].games,
-        champions: cells[i][r].champions,
-        parts: cells[i][r].parts,
-      })),
+      behind: apart(ranked[0].total - total),
+      picks: perm.map((r, i) => ({ id: members[i].id, role: ROLES[r], ...told[i][r] })),
     }));
-    return { options, margin: options.length > 1 ? options[0].total - options[1].total : 0 };
+    return {
+      options,
+      margin: options.length > 1 ? options[1].behind : 0,
+      behindBest: apart(all[0].total - ranked[0].total), // what the fixed roles cost
+      cells: Object.fromEntries(members.map((m, i) => [m.id, Object.fromEntries(ROLES.map((role, r) => [role, told[i][r]]))])),
+    };
   }
 
   function metaFallbackStats(stats) {
