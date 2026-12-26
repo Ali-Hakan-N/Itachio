@@ -370,6 +370,7 @@ Orianna MonkeyKing 3
   const DAMAGE_WEIGHT = 1.2;
   const COHERENCE_FLOOR = 0.34;
   const COHERENCE_WEIGHT = 1.0;
+  const LEAN_FLOOR = 0.3; // share of the strongest plan (five equal ones have 0.2) for a mixed team to be named after it
 
   /**
    * Judge a team (champion ids with their primary classes) by its traits: returns the
@@ -438,7 +439,8 @@ Orianna MonkeyKing 3
    * What a team is turning into, for the draft screen: the plan its picks lean towards
    * (null while there are fewer than two picks), how sure that is, the traits the plan
    * needs with what the team has so far, and the damage split.
-   * Returns { n, plan, label, confidence, mixed, plans: [{ key, name, share }], needs: [{ key, name, have, need, state }], damage: { ap, state } }
+   * types names the finished team: its plan, or the two it is torn between; none when it leans nowhere.
+   * Returns { n, plan, label, types: [{ key, name }], confidence, mixed, plans: [{ key, name, share }], needs: [{ key, name, have, need, state }], damage: { ap, state } }
    * where a need's state is 'done', 'ontrack' (the picks to come can still reach it) or 'missing'.
    */
   function compProfile(team) {
@@ -457,6 +459,7 @@ Orianna MonkeyKing 3
       n,
       plan,
       label: !n ? 'Open draft' : !plan ? 'Forming' : mixed ? 'Mixed' : PLAN_NAME[plan],
+      types: (!plan ? [] : !mixed ? plans.slice(0, 1) : plans[0].share >= LEAN_FLOOR ? plans.slice(0, 2) : []).map(({ key, name }) => ({ key, name })),
       confidence: plan ? plans[0].share : 0,
       mixed,
       plans,

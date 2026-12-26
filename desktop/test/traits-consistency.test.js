@@ -21,6 +21,10 @@ test('trait scores follow one rubric', () => {
 test('the comp profile follows the picks', () => {
   const pick = (...list) => list.map((n) => ({ id: T.BY_NAME.get(n), tag: 'None' }));
   assert.equal(T.compProfile([]).label, 'Open draft');
+  const types = (...names) => T.compProfile(pick(...names)).types.map((t) => t.name);
+  assert.deepEqual(types('Ornn', 'Sejuani', 'Orianna', 'Jinx', 'Leona'), ['Front-to-Back']);
+  assert.deepEqual(types('Ornn', 'Sejuani', 'Azir', 'Aphelios', 'Lulu'), ['Protect the Carry', 'Front-to-Back'], 'a mixed team is named after both plans');
+  assert.deepEqual(types('Fiora', 'JarvanIV', 'TwistedFate', 'Ezreal', 'Braum'), []);
   const poke = T.compProfile(pick('Jayce', 'Xerath', 'Caitlyn'));
   assert.equal(poke.plan, 'pk');
   assert.equal(poke.needs.find((x) => x.key === 'pk').state === 'missing', false);

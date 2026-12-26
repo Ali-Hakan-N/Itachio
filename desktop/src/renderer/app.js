@@ -820,8 +820,7 @@ const pctClass = (v, edge) => (v >= edge ? 'up' : v <= -edge ? 'down' : '');
 // Every champion of the draft is in: from here on it is about the match, not the picks
 const allLocked = (d) => [d.ally, d.enemy].every((team) => team.length === 5 && team.every((p) => p.locked && p.championId));
 
-function jungleFocusHtml(allies, enemies, scout) {
-  const focus = Engine.jungleFocus({ model: S.model, leads: S.laneLeads, allies, enemies, scout });
+function jungleFocusHtml(focus) {
   if (!focus) return '';
   const pct = (v) => Math.round(v * 100);
   const [first] = focus.lanes;
@@ -856,15 +855,16 @@ function gamePlanHtml(d) {
   const comp = (list) => Traits.compProfile(list.map((p) => ({ id: p.championId, tag: classOf(p.championId) })));
   const players = Engine.scoutEnemies({ model: S.model, scout, enemies });
   const me = d.ally.find((p) => p.isLocal)?.championId;
+  const focus = Engine.jungleFocus({ model: S.model, leads: S.laneLeads, allies, enemies, scout });
   const text = PlanText.matchText({
-    plan, role: allies.find((p) => p.championId === me)?.position || '', ours: comp(allies), theirs: comp(enemies), players, nameOf: champName,
+    plan, role: allies.find((p) => p.championId === me)?.position || '', ours: comp(allies), theirs: comp(enemies), players, focus, nameOf: champName,
   });
   return `
     <div class="game-plan">
       <h3 class="sub head-row"><span>Game Plan</span><span class="hint" title="Draft win chance"><b class="${pctClass(chance - 50, plan.edge)}">${chance}%</b></span></h3>
       <div class="plan-grid">
         <dl class="plan-text">${text.map((t) => `<div><dt>${esc(t.title)}</dt><dd>${PlanText.html(t.text, esc)}</dd></div>`).join('')}</dl>
-        ${jungleFocusHtml(allies, enemies, scout)}
+        ${jungleFocusHtml(focus)}
       </div>
     </div>`;
 }
@@ -1109,6 +1109,18 @@ function compCard(title, ids, mine) {
       <p class="dmg-text">${100 - ap}% AD, ${ap}% AP${DAMAGE_TEXT[comp.damage.state] ? `: <b>${DAMAGE_TEXT[comp.damage.state]}</b>` : ''}</p>` : ''}
     </div>`;
 }
+// What the two finished teams are: one name each, two when they are torn between plans
+function compTypesHtml(d) {
+  const card = (list, mine) => {
+    const { types } = Traits.compProfile(list.map((p) => ({ id: p.championId, tag: classOf(p.championId) })));
+    return `
+      <div class="ctype ${mine ? 'ours' : 'theirs'}">
+        <span class="ctype-ic">${(types.length ? types : [{ key: 'shuffle' }]).map((t) => icon(t.key)).join('')}</span>
+        <span><small>${mine ? 'Your comp' : 'Enemy comp'}</small><b>${types.length ? types.map((t) => esc(t.name)).join(' <i>+</i> ') : 'Mixed'}</b></span>
+      </div>`;
+  };
+  return `<section class="ctypes" aria-label="Team compositions">${card(d.ally, true)}${card(d.enemy, false)}</section>`;
+}
 function compHtml(d) {
   const ours = d.ally.map(shownChamp).filter(Boolean);
   const theirs = d.enemy.map(shownChamp).filter(Boolean);
@@ -1239,7 +1251,7 @@ function renderDraft() {
           <div class="timer"><div id="tbar"></div></div>
         </div>
         ${banBlock}
-        ${allLocked(d) ? '' : compHtml(d)}
+        ${allLocked(d) ? compTypesHtml(d) : compHtml(d)}
         ${pickOrderHtml(d, blocked)}
         <div>
           ${local?.locked ? '' : `<h3 class="sub head-row"><span class="head-ic">${role ? roleGlyph(role) : ''}Picks${role ? ` · ${ROLE_NAME[role]}` : ''}</span>${role ? poolSwitchHtml(role) : ''}</h3>`}

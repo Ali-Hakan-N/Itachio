@@ -51,9 +51,10 @@
   /**
    * What to do in this match, most personal first: [{ title, text }], only lines a player can act
    * on. plan: Engine.gamePlan; role: the player's own; ours and theirs: Traits.compProfile of the
-   * two teams; players: Engine.scoutEnemies, once the game has started.
+   * two teams; players: Engine.scoutEnemies, once the game has started; focus: Engine.jungleFocus,
+   * which decides the lanes to play through, so the map and the jungler never say different things.
    */
-  function matchText({ plan, role = '', ours, theirs, players = [], nameOf }) {
+  function matchText({ plan, role = '', ours, theirs, players = [], focus = null, nameOf }) {
     const E = plan.edge;
     const out = [];
     const lanes = plan.lanes.filter(Boolean);
@@ -71,7 +72,8 @@
       ].filter(Boolean).join(' ') });
     }
 
-    if (ours?.plan) out.push({ title: 'Win by', text: ours.mixed ? '{!Set up around objectives first} and fight there.' : OUR_PLAN[ours.plan] });
+    const clear = (comp) => comp?.plan && (!comp.mixed || comp.types?.length > 0);
+    if (ours?.plan) out.push({ title: 'Win by', text: !clear(ours) ? '{!Set up around objectives first} and fight there.' : OUR_PLAN[ours.plan] });
 
     const early = plan.early >= E ? 1 : plan.early <= -E ? -1 : 0;
     const later = plan.later >= E ? 1 : plan.later <= -E ? -1 : 0;
@@ -85,8 +87,14 @@
 
     const others = (call, mark) => lanes.filter((l) => l !== mine && l.role !== 'jungle' && l.call === call).sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff))
       .map((l) => `{${mark}${LANE_NAME[l.role]}} (${nameOf(l.ours)})`);
-    const strong = others('ahead', '+');
-    const weak = others('behind', '-');
+    // The lane the jungler plays towards and those worth more than usual; not the ones worth less
+    const inLane = (lane) => (lane === 'bottom' ? ['bottom', 'utility'] : [lane]);
+    const focused = (pick, mark) => focus.lanes.filter(pick).map((l) => {
+      const names = lanes.filter((x) => inLane(l.lane).includes(x.role)).map((x) => nameOf(x.ours));
+      return `{${mark}${LANE_NAME[l.lane]}}${names.length ? ` (${names.join(', ')})` : ''}`;
+    });
+    const strong = focus ? focused((l, i) => i === 0 || l.trend === 'more', '+') : others('ahead', '+');
+    const weak = focus ? focused((l, i) => i > 0 && l.trend === 'less' && !inLane(l.lane).includes(role), '-') : others('behind', '-');
     if (strong.length || weak.length) out.push({ title: 'Map', text: [
       strong.length ? `{!Play through} ${list(strong)}.` : '',
       weak.length ? `{!Do not invest} in ${list(weak)}.` : '',
@@ -106,7 +114,7 @@
 
     const theirDamage = oneSided(plan.damage?.theirs ?? 0.5);
     const watch = [
-      theirs?.plan && !theirs.mixed ? THEIR_PLAN[theirs.plan] : '',
+      clear(theirs) ? THEIR_PLAN[theirs.plan] : '',
       theirDamage ? `Mostly {-${theirDamage} damage}: buy {!${theirDamage === 'magic' ? 'magic resist' : 'armor'}}.` : '',
     ].filter(Boolean).join(' ');
     if (watch) out.push({ title: 'Watch out', text: watch });
@@ -119,7 +127,7 @@
     return {
       carry: `${name} decides games when ahead`,
       deny: `keep ${name} down, very strong when ahead`,
-      open: 'an even lane that help can tip',
+      open: 'help can tip this lane',
       losing: 'usually a lost lane, help pays off less',
       winning: 'usually wins without help',
       dies: `${name} dies often, good to gank`,

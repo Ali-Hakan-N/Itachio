@@ -40,6 +40,26 @@ test('match text: the own lane first, then the other lanes, the timing and what 
   assert.equal(plain(text('').find((x) => x.title === 'Map').text), 'Play through Top (C1). Do not invest in Mid (C3).');
 });
 
+test('match text: the map follows the jungle focus, whatever the lanes alone say', () => {
+  const lanes = [
+    { role: 'top', ours: 1, theirs: 2, diff: 0.3, call: 'ahead' }, { role: 'middle', ours: 3, theirs: 4, diff: -0.3, call: 'behind' },
+    { role: 'bottom', ours: 7, theirs: 8, diff: 0, call: 'even' }, { role: 'utility', ours: 9, theirs: 10, diff: -0.3, call: 'behind' },
+  ];
+  // Bot is worth the most though less than usual, mid more than usual, top less
+  const focus = { lanes: [{ lane: 'bottom', trend: 'less' }, { lane: 'middle', trend: 'more' }, { lane: 'top', trend: 'less' }] };
+  const map = (role) => plain(matchText({ plan: { ...base, lanes }, role, focus, nameOf }).find((t) => t.title === 'Map').text);
+  assert.equal(map('jungle'), 'Play through Bot (C7, C9) and Mid (C3). Do not invest in Top (C1).');
+  assert.equal(map('top'), 'Play through Bot (C7, C9) and Mid (C3).', 'nobody is told to leave their own lane');
+});
+
+test('match text: a team between two plans plays the stronger one, one without any takes objectives', () => {
+  const types = [{ key: 'pe', name: 'Protect the Carry' }, { key: 'en', name: 'Front-to-Back' }];
+  const t = textOf({}, { plan: 'pe', mixed: true, types }, { plan: 'en', mixed: true, types: types.slice().reverse() });
+  assert.match(t['Win by'], /around your carry/);
+  assert.match(t['Watch out'], /front-to-back/);
+  assert.equal(textOf({}, null, { plan: 'en', mixed: true, types: [] })['Watch out'], undefined);
+});
+
 test('match text: the timing matches the numbers in every case', () => {
   for (const early of [-3, 0, 3]) for (const later of [-3, 0, 3]) {
     const { When } = textOf({ early, later });
