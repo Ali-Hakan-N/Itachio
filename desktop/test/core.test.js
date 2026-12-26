@@ -81,17 +81,21 @@ test('the mock LCU scenario is recorded from start to finish', async () => {
   assert.deepEqual(pickable, PICKABLE);
   assert.ok(seenPhases.includes('ChampSelect') && seenPhases.includes('InProgress') && seenPhases.includes('EndOfGame'));
 
-  // The enemy players' last games were read once the game started, and hold no identity
+  // Every player's last games were read once the game started, and hold no identity
   assert.equal(scout.gameId, mock.gameId);
+  const played = { k: 4, d: 11, a: 6, play: -0.08 };
   assert.deepEqual(scout.players[64], {
+    side: 'enemy', position: 'jungle',
     games: 20, deaths: 11, points: 90000, loaded: true,
     ranks: [{ queue: 'solo', tier: 'DIAMOND', division: 'II', lp: 40, wins: 90, losses: null }],
-    recent: { games: 31, wins: 15, k: 4, d: 11, a: 6 }, champion: { games: 15, wins: 15, k: 4, d: 11, a: 6 },
-    form: [false, true, false, true, false, true, false, true, false, true],
-    top: [{ championId: 1, games: 16, wins: 0 }, { championId: 64, games: 15, wins: 15 }],
+    recent: { games: 31, wins: 15, ...played }, champion: { games: 15, wins: 15, ...played },
+    inRole: { games: 31, share: 1 },
   });
   assert.doesNotMatch(JSON.stringify(scout), /puuid/);
-  assert.deepEqual(Object.keys(scout.players).sort(), ['111', '222', '58', '61', '64']);
+  assert.equal(scout.queue, 'flex');
+  const side = (name) => Object.entries(scout.players).filter(([, p]) => p.side === name).map(([id]) => id).sort();
+  assert.deepEqual(side('enemy'), ['111', '222', '58', '61', '64']);
+  assert.equal(side('ally').length, 5);
 
   // Account was linked
   assert.ok(data.calls.some((c) => c[0] === 'link' && c[1] === 'mock-puuid-local' && c[2] === 'Deneme#TR1'));

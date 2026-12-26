@@ -212,7 +212,7 @@ api.onState((partial) => {
   if (('draft' in partial || 'model' in partial) && S.me) autoSwapPickOrder();
   if (screen !== 'main') return;
   if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'laneLeads', 'scout', 'lastGame'].some((k) => k in partial)) renderMain();
-  if (tab === 'enemies' && ('scout' in partial || 'model' in partial)) renderMain();
+  if (tab === 'players' && ('scout' in partial || 'model' in partial)) renderMain();
   if (tab === 'team' && ('members' in partial || 'pools' in partial || 'team' in partial || 'me' in partial)) renderMain();
   if (tab === 'champions' && ('playerStats' in partial || 'members' in partial || 'model' in partial)) renderMain();
 });
@@ -284,7 +284,7 @@ const glyph = (name, title) => `<span class="gl" title="${esc(title)}" role="img
 const MENU = [
   { id: 'draft', title: 'Draft', items: [
     { tab: 'draft', label: 'Draft Assistant', icon: 'target' },
-    { tab: 'enemies', label: 'Enemy Players', icon: 'user' },
+    { tab: 'players', label: 'Players', icon: 'users' },
     { tab: 'pool', label: 'Champion Pool', icon: 'pool' },
   ] },
   { id: 'players', title: 'Statistics', items: [
@@ -509,7 +509,7 @@ function renderMain() {
   // Section name in kanji, page name in English
   const pages = {
     draft: ['ドラフト', 'Draft Assistant'],
-    enemies: ['敵情', 'Enemy Players'],
+    players: ['対戦者', 'Players'],
     champions: ['統計', `Champion Stats · ${sourceName}`],
     team: ['編成', 'Roster'],
     history: ['戦績', 'Match History'],
@@ -526,7 +526,7 @@ function renderMain() {
     lineupPickerCleanup = null;
   }
   if (tab === 'draft') renderDraft();
-  if (tab === 'enemies') renderEnemies();
+  if (tab === 'players') renderPlayers();
   if (tab === 'champions') renderChampions();
   if (tab === 'team') renderTeam();
   if (tab === 'history') renderHistory();
@@ -808,16 +808,12 @@ async function sendSwap(id, action, done) {
 
 // The game plan once every champion is locked (it stays through the game). Every number is
 // the model's, in percentage points of win chance, so they can be compared.
-const signedPct = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}%`;
 const pctClass = (v, edge) => (v >= edge ? 'up' : v <= -edge ? 'down' : '');
-const PLAN_PARTS = [
-  ['champions', 'star', 'Champions', 'Champion strength by role'],
-  ['synergy', 'synergy', 'Synergy', 'Same-team pair synergy, both teams'],
-  ['matchups', 'matchup', 'Matchups', 'Champion-versus-enemy matchups'],
-  ['composition', 'hex', 'Composition', 'Team composition interaction'],
-];
 
 // Where the jungler should spend time (Engine.jungleFocus), most important lane first
+// Every champion of the draft is in: from here on it is about the match, not the picks
+const allLocked = (d) => [d.ally, d.enemy].every((team) => team.length === 5 && team.every((p) => p.locked && p.championId));
+
 function jungleFocusHtml(allies, enemies, scout) {
   const focus = Engine.jungleFocus({ model: S.model, leads: S.laneLeads, allies, enemies, scout });
   if (!focus) return '';
@@ -842,42 +838,27 @@ function jungleFocusHtml(allies, enemies, scout) {
 }
 
 function gamePlanHtml(d) {
-  const allies = d.ally.filter((p) => p.locked && p.championId).map((p) => ({ championId: p.championId, position: p.position }));
-  const enemies = d.enemy.filter((p) => p.locked && p.championId).map((p) => ({ championId: p.championId, position: p.position }));
-  if (allies.length < 5 || enemies.length < 5) return '';
+  if (!allLocked(d)) return '';
+  const scout = S.scout?.gameId === d.gameId ? S.scout.players : null;
+  // The client names every lane once the game has started; until then the enemy's are guessed
+  const team = (list) => list.map((p) => ({ championId: p.championId, position: scout?.[p.championId]?.position || p.position }));
+  const allies = team(d.ally);
+  const enemies = team(d.enemy);
   const plan = Engine.gamePlan({ model: S.model, allies, enemies, damage: S.damage });
   if (!plan) return '';
-  const E = plan.edge;
-  // Bars from the middle: right for us, left for them; full width at the largest value (at least 5 points)
-  const values = [...Object.values(plan.parts), ...plan.lanes.filter(Boolean).map((l) => l.pct), plan.early, plan.later, plan.objectives];
-  const scale = Math.max(5, ...values.map(Math.abs));
-  const bar = (v) => `<span class="pbar"><i class="${v < 0 ? 'neg' : 'pos'} ${pctClass(v, E)}" data-w="${Math.min(50, (Math.abs(v) / scale) * 50)}"></i></span>`;
-  const row = (label, v, title = '', extra = '') => `<div class="prow"${title ? ` title="${esc(title)}"` : ''}><span class="plabel">${label}</span>${extra}${bar(v)}<b class="pval ${pctClass(v, E)}">${signedPct(v)}</b></div>`;
-  const iconRow = (name, label, title, v) => row(`${icon(name)}${label}`, v, title);
-  const lanes = plan.lanes.filter(Boolean).map((l) => row(
-    `${roleGlyph(l.role)}${ROLE_NAME[l.role]}`,
-    l.pct,
-    l.games ? `${champName(l.ours)} vs ${champName(l.theirs)}: ${l.games} games` : `${champName(l.ours)} vs ${champName(l.theirs)}: champion averages`,
-    `<span class="pvs">${champImg(l.ours, 's')}${champImg(l.theirs, 's')}</span>`,
-  )).join('');
   const chance = Math.round(plan.winChance * 100);
   const comp = (list) => Traits.compProfile(list.map((p) => ({ id: p.championId, tag: classOf(p.championId) })));
-  const scout = S.scout?.gameId === d.gameId ? S.scout.players : null;
   const players = Engine.scoutEnemies({ model: S.model, scout, enemies });
-  const text = PlanText.matchText({ plan, ours: comp(allies), theirs: comp(enemies), players, nameOf: champName });
+  const me = d.ally.find((p) => p.isLocal)?.championId;
+  const text = PlanText.matchText({
+    plan, role: allies.find((p) => p.championId === me)?.position || '', ours: comp(allies), theirs: comp(enemies), players, nameOf: champName,
+  });
   return `
     <div class="game-plan">
-      <h3 class="sub head-row"><span>Game Plan</span><span class="hint" title="Draft win chance"><b class="${pctClass(chance - 50, E)}">${chance}%</b></span></h3>
+      <h3 class="sub head-row"><span>Game Plan</span><span class="hint" title="Draft win chance"><b class="${pctClass(chance - 50, plan.edge)}">${chance}%</b></span></h3>
       <div class="plan-grid">
         <dl class="plan-text">${text.map((t) => `<div><dt>${esc(t.title)}</dt><dd>${PlanText.html(t.text, esc)}</dd></div>`).join('')}</dl>
         ${jungleFocusHtml(allies, enemies, scout)}
-        <div class="plan-block"><h4>What the draft gives you</h4>${PLAN_PARTS.map(([k, name, label, title]) => iconRow(name, label, title, plan.parts[k])).join('')}</div>
-        <div class="plan-block"><h4>When you are strong</h4>
-          ${iconRow('sun', 'Early game', 'Lanes and first objectives, first 15 minutes', plan.early)}
-          ${iconRow('moon', 'Later game', 'Remaining draft edge', plan.later)}
-          ${iconRow('objective', 'Objectives', 'First blood, tower, dragon, herald, grubs', plan.objectives)}
-        </div>
-        <div class="plan-block lanes-block"><h4>Lanes</h4>${lanes}</div>
       </div>
     </div>`;
 }
@@ -1007,49 +988,60 @@ function lastGameHtml(g) {
       </div>
     </div>`;
 }
-// ---------- Enemy players ----------
-// The five we play against, from the client once the game has started (main/scout.js). They stay
-// on the page until the next draft. No names: a player is their champion here.
+// ---------- Players ----------
+// The ten players, from the client once the game has started (main/scout.js), each across from
+// their lane opponent. They stay on the page until the next draft. No names: a player is their
+// champion here. The big number is the player score (Engine.playerScore), only shown, never used.
 const TIER_NAME = (t) => t.charAt(0) + t.slice(1).toLowerCase();
 const WR_GAMES = 10; // a win rate over fewer games is shown without a judgment
+const OFF_ROLE = { games: 10, share: 0.2 }; // fewer of the last games than this in the role
 const winRate = (r) => Math.round((r.wins / r.games) * 100);
-const wrHtml = (r) => (r.games ? `<b class="wr ${r.games < WR_GAMES ? '' : winRate(r) >= 53 ? 'down' : winRate(r) <= 47 ? 'up' : ''}">${winRate(r)}%</b>` : '<b class="wr">–</b>');
 const compactNumber = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
-const SCOUT_TAG = { dies: ['up', 'Dies often'], safe: ['down', 'Rarely dies'], new: ['up', 'New to champion'] };
-function renderEnemies() {
+// What stands out about a player, and whether that is good for them
+const PLAYER_TAG = { dies: [false, 'Dies often'], safe: [true, 'Rarely dies'], new: [false, 'New to champion'], off: [false, 'Off role'] };
+function playerCard(p, kinds, mine) {
+  // Green is good for us: an enemy's weakness, a teammate's strength
+  const tone = (good) => (good === (p.side === 'ally') ? 'up' : 'down');
+  const rate = (r) => {
+    if (!r.games) return '<b class="wr">–</b>';
+    const wr = winRate(r);
+    return `<b class="wr ${r.games < WR_GAMES || (wr > 47 && wr < 53) ? '' : tone(wr >= 53)}">${wr}%</b>`;
+  };
+  const row = (label, r) => `<div class="pl-stat"><small>${label}</small>${rate(r)}<span>${r.games} game${r.games === 1 ? '' : 's'}</span><span>${r.games ? `${r.k} / ${r.d} / ${r.a}` : ''}</span></div>`;
+  const rank = p.ranks.find((r) => r.queue === S.scout.queue) || p.ranks[0];
+  const score = Engine.playerScore(p, p.position);
+  const tags = [...kinds, ...(p.inRole && p.inRole.games >= OFF_ROLE.games && p.inRole.share < OFF_ROLE.share ? ['off'] : [])];
+  return `
+    <article class="pl-card ${mine ? 'lane' : ''}">
+      <div class="pl-head">${champImg(p.championId)}<span><b>${esc(champName(p.championId))}</b><small>${p.position ? `${roleGlyph(p.position)}<i>${ROLE_NAME[p.position]}</i>` : ''}</small></span>${score === null ? '' : `<b class="sc sc-${tierOf(score)}" title="Player score on this champion">${score}</b>`}</div>
+      <div class="pl-rank">${rank ? `<b class="tier-${rank.tier.toLowerCase()}">${esc(`${TIER_NAME(rank.tier)} ${rank.division}`.trim())}</b><span>${rank.lp} LP${rank.queue === S.scout.queue ? '' : rank.queue === 'solo' ? ' · Solo/Duo' : ' · Flex'}</span>` : '<b>Unranked</b>'}</div>
+      ${p.loaded ? `<div class="pl-stats">${row('This champion', p.champion)}${row('All champions', p.recent)}</div>` : '<div class="pl-wait">Loading games…</div>'}
+      <div class="pl-tags">${tags.map((k) => `<span class="pl-tag ${tone(PLAYER_TAG[k][0])}">${PLAYER_TAG[k][1]}</span>`).join('')}${p.points === null ? '' : `<span class="pl-tag" title="Mastery points">${icon('star')}${compactNumber(p.points)}</span>`}</div>
+    </article>`;
+}
+function renderPlayers() {
   const players = Object.entries(S.scout?.players || {}).map(([id, p]) => ({ championId: Number(id), ...p }));
   if (!players.length) {
-    $view.innerHTML = '<div class="empty-state"><h2>No Enemy Players Yet</h2><p>They appear when the game starts.</p></div>';
+    $view.innerHTML = '<div class="empty-state"><h2>No Players Yet</h2><p>They appear when the game starts.</p></div>';
     return;
   }
-  const roles = Engine.guessRoles({ model: S.model, players: players.map((p) => ({ championId: p.championId, position: '' })) })?.roles || [];
-  players.forEach((p, i) => { p.position = roles[i] || ''; });
+  const me = (S.draft || S.lastGame?.draft)?.ally?.find((p) => p.isLocal)?.championId;
   const order = (p) => ROLES.findIndex(([r]) => r === p.position);
-  players.sort((a, b) => order(a) - order(b));
-  const told = new Map(Engine.scoutEnemies({ model: S.model, scout: S.scout.players, enemies: players }).map((p) => [p.championId, p.kinds]));
-  const myRole = (S.draft || S.lastGame?.draft)?.ally?.find((p) => p.isLocal)?.position;
-  const kda = (r) => (r.games ? `${r.k} / ${r.d} / ${r.a}` : '');
-  const games = (n) => `${n} game${n === 1 ? '' : 's'}`;
-  const rank = (r) => `
-    <div class="en-rank"><small>${r.queue === 'solo' ? 'Solo/Duo' : 'Flex'}</small><b class="tier-${r.tier.toLowerCase()}">${esc(`${TIER_NAME(r.tier)} ${r.division}`.trim())}</b>
-      <span>${r.lp} LP${r.losses === null ? ` · ${r.wins} wins` : `</span><span>${r.wins}W ${r.losses}L · ${winRate({ wins: r.wins, games: r.wins + r.losses })}%`}</span></div>`;
-  $view.innerHTML = `<div class="enemies">${players.map((p) => `
-    <article class="en-card ${p.position && p.position === myRole ? 'lane' : ''}">
-      <div class="en-who">${champImg(p.championId)}<span><b>${esc(champName(p.championId))}</b><small>${p.position ? `${roleGlyph(p.position)}${ROLE_NAME[p.position]}` : ''}</small></span></div>
-      <div class="en-ranks">${p.ranks.map(rank).join('') || '<div class="en-rank"><b>Unranked</b></div>'}</div>
-      ${p.loaded ? `
-      <div class="en-stat"><small>On ${esc(champName(p.championId))}</small>${wrHtml(p.champion)}<span>${games(p.champion.games)}</span><span>${kda(p.champion)}</span></div>
-      <div class="en-stat"><small>All champions</small>${wrHtml(p.recent)}<span>${games(p.recent.games)}</span><span>${kda(p.recent)}</span></div>
-      <div class="en-more">
-        <div class="en-form" title="Last games, newest first">${p.form.map((w) => `<i class="${w ? 'w' : 'l'}">${w ? 'W' : 'L'}</i>`).join('')}</div>
-        <div class="en-top" title="Most played">${p.top.map((t) => `<span>${champImg(t.championId, 's')}<small>${t.games} · ${winRate(t)}%</small></span>`).join('')}</div>
-      </div>` : '<div class="en-wait">Loading games…</div>'}
-      <div class="en-tags">${p.points === null ? '' : `<span class="en-tag" title="Mastery points">${icon('star')}${compactNumber(p.points)}</span>`}${(told.get(p.championId) || []).map((k) => `<span class="en-tag ${SCOUT_TAG[k][0]}">${SCOUT_TAG[k][1]}${k === 'new' ? '' : ` · ${p.deaths.toFixed(1)}`}</span>`).join('')}</div>
-    </article>`).join('')}</div>`;
+  const teams = ['ally', 'enemy'].map((side) => {
+    const list = players.filter((p) => p.side === side);
+    const roles = Engine.guessRoles({ model: S.model, players: list })?.roles || [];
+    list.forEach((p, i) => { p.position = p.position || roles[i] || ''; });
+    return list.sort((a, b) => order(a) - order(b));
+  });
+  const told = new Map(teams.flatMap((team) => Engine.scoutEnemies({ model: S.model, scout: S.scout.players, enemies: team })).map((p) => [p.championId, p.kinds]));
+  const myRole = teams[0].find((p) => p.championId === me)?.position;
+  $view.innerHTML = teams.map((team, i) => (team.length ? `
+    <section class="players ${i ? 'enemy' : 'ally'}">
+      <h2><span class="kanji">${i ? '敵' : '味方'}</span>${i ? 'Enemy' : 'Ally'}</h2>
+      <div class="pl-row">${team.map((p) => playerCard(p, told.get(p.championId) || [], !!myRole && p.position === myRole)).join('')}</div>
+    </section>` : '')).join('');
 }
-// ---------- Lineup roles (lobby / queue) ----------
-// When all five in the party are team members: who should play which role, from the
-// statistics of the Champions tab (season, patch, and the games with exactly these five)
+
 function lineupRolesHtml() {
   const lobby = S.lobby;
   if (!lobby) return '';
@@ -1232,7 +1224,7 @@ function renderDraft() {
           <div class="timer"><div id="tbar"></div></div>
         </div>
         ${banBlock}
-        ${compHtml(d)}
+        ${allLocked(d) ? '' : compHtml(d)}
         ${pickOrderHtml(d, blocked)}
         <div>
           ${local?.locked ? '' : `<h3 class="sub head-row"><span class="head-ic">${role ? roleGlyph(role) : ''}Picks${role ? ` · ${ROLE_NAME[role]}` : ''}</span>${role ? poolSwitchHtml(role) : ''}</h3>`}

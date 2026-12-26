@@ -94,7 +94,8 @@ test('out-of-time observations require both snapshots to predate the match', () 
     data: { champ: {}, off: [0, 0, 0, 0, 0], bias: 0 },
   };
   const sourceSnapshots = [
-    { id: 20, patch: '16.22', collected_at: '2026-10-02T00:00:00.000Z', data: { meta: [], synergy: [], matchup: [] } },
+    { id: 20, patch: '26.22', collected_at: '2026-10-02T00:00:00.000Z', data: { meta: [], synergy: [], matchup: [] } },
+    { id: 22, patch: '26.21', collected_at: '2026-10-02T12:00:00.000Z', data: { meta: [], synergy: [], matchup: [] } },
     { id: 21, patch: '16.22', collected_at: '2026-10-04T00:00:00.000Z', data: { meta: [], synergy: [], matchup: [] } },
   ];
   const matches = [

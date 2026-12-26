@@ -18,6 +18,8 @@ const { RiotKeyError } = require('../riot/client');
 const { currentPatch } = require('../riot/store');
 const { seasonGames, masteryOf } = require('./history');
 const { masteryWeights } = require('./mastery');
+const { learnPlayers } = require('./learn');
+const { publishWeights } = require('../model/weights');
 
 // Set to false to pause the analysis (the app reads player_champion_stats with PLAYER_STATS)
 const ENABLED = true;
@@ -158,6 +160,13 @@ async function updatePlayers({ client, api, log, data = null }) {
   if (team.size) await writeStats(client, 'team', team, model, log, ids, mastery);
   else log('players: team: no games of five team members together yet');
   await writeGames(client, byPlayer, lineups);
+  // What these games say about the app's own numbers for players
+  try {
+    const games = new Map([...byPlayer].map(([id, list]) => [id, list.map((g) => ({ ...g, lineup: lineups.get(id)?.get(g.id) || '' }))]));
+    await publishWeights(client, learnPlayers({ data: model, byPlayer: games, mastery }), log);
+  } catch (err) {
+    log(`weights: players not learned (${err.message}); the app keeps what it has`);
+  }
 }
 
 module.exports = { updatePlayers, lineupOf, byLineup, gameRow };

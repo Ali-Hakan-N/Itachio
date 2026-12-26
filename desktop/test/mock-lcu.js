@@ -107,12 +107,12 @@ const GAMEFLOW = {
   gameData: {
     queue: { id: 440 },
     teamOne: SCRIPT.filter(([c, t]) => c < 5 && t === 'pick').map(([c, , championId]) => ({ championId, puuid: c === 2 ? LOCAL_PUUID : `mock-puuid-${c}` })),
-    teamTwo: SCRIPT.filter(([c, t]) => c >= 5 && t === 'pick').map(([c, , championId]) => ({ championId, puuid: `mock-puuid-${c}` })),
+    teamTwo: SCRIPT.filter(([c, t]) => c >= 5 && t === 'pick').map(([c, , championId]) => ({ championId, puuid: `mock-puuid-${c}`, selectedPosition: championId === 64 ? 'JUNGLE' : '' })),
   },
 };
 // The red player in cell 5 dies a lot, the others now and then
 const historyOf = (cell, from, to) => ({
-  games: { games: Array.from({ length: Math.min(to, 30) - from + 1 }, (_, i) => ({ gameId: from + i, mapId: 11, gameMode: 'CLASSIC', queueId: 440, gameDuration: 1800, participants: [{ championId: i % 2 ? 64 : 1, stats: { deaths: cell === 5 ? 11 : 7, kills: 4, assists: 6, win: i % 2 === 1 } }] })) },
+  games: { games: Array.from({ length: Math.min(to, 30) - from + 1 }, (_, i) => ({ gameId: from + i, mapId: 11, gameMode: 'CLASSIC', queueId: 440, gameDuration: 1800, participants: [{ championId: i % 2 ? 64 : 1, timeline: { lane: 'JUNGLE', role: 'NONE' }, stats: { deaths: cell === 5 ? 11 : 7, kills: 4, assists: 6, win: i % 2 === 1 } }] })) },
 });
 
 // Like the real client: the first answer per player is given again, whatever range is asked next

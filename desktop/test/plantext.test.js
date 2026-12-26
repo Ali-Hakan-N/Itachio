@@ -10,35 +10,43 @@ const base = {
 };
 const textOf = (plan, ours = null, theirs = null) => Object.fromEntries(matchText({ plan: { ...base, ...plan }, ours, theirs, nameOf }).map((t) => [t.title, plain(t.text)]));
 
-test('match text: an even draft says so and claims no edge', () => {
-  const t = textOf({});
-  assert.equal(t.Draft, 'Even draft (50%).');
-  assert.match(textOf({ winChance: 0.48 }).Draft, /slightly favors them \(48% for you\)/);
-  assert.equal(t.Lanes, 'No lane is clearly won or lost by the draft.');
-  assert.equal(t['Watch out'], undefined);
-  assert.equal(t.Objectives, undefined);
+test('match text: only what a player can act on; an even draft claims nothing', () => {
+  assert.deepEqual(textOf({}), {});
+  const t = textOf({}, { plan: 'en', mixed: true });
+  assert.deepEqual(t, { 'Win by': 'Set up around objectives first and fight there.' });
 });
 
-test('match text: names the edges, the lanes and the damage to build against', () => {
-  const t = textOf({
+test('match text: the own lane first, then the other lanes, the timing and what to build against', () => {
+  const plan = {
     winChance: 0.56, early: 3, later: 1.5, objectives: 2,
-    parts: { champions: 3, synergy: 0, matchups: 2, composition: -2 },
-    lanes: [{ role: 'top', ours: 1, theirs: 2, diff: 0.3, call: 'ahead' }, null, { role: 'middle', ours: 3, theirs: 4, diff: -0.3, call: 'behind' }],
+    lanes: [
+      { role: 'top', ours: 1, theirs: 2, diff: 0.3, call: 'ahead' },
+      { role: 'jungle', ours: 5, theirs: 6, diff: -0.4, call: 'behind' },
+      { role: 'middle', ours: 3, theirs: 4, diff: -0.3, call: 'behind' },
+    ],
     damage: { ours: 0.5, theirs: 0.2 },
-  }, { plan: 'pk', mixed: false }, { plan: 'en', mixed: false });
-  assert.equal(t.Draft, 'The draft favors you (56% for you). You are ahead on champion strength and matchups. They are ahead on team composition.');
-  assert.match(t.Lanes, /win Top \(C1 vs C2\)\. Expect a hard lane in Mid \(C3 vs C4\)/);
-  assert.match(t.Tempo, /both early and later/);
-  assert.match(t['How to fight'], /range/);
-  assert.match(t['Watch out'], /mostly physical: armor/);
+  };
+  const text = (role) => matchText({ plan: { ...base, ...plan }, role, ours: { plan: 'pk' }, theirs: { plan: 'en' }, nameOf });
+  const top = text('top');
+  assert.equal(top[0].title, 'Your lane');
+  assert.match(plain(top[0].text), /^You should win against C2: trade early/);
+  const t = Object.fromEntries(top.map((x) => [x.title, plain(x.text)]));
+  assert.equal(t.Map, 'Do not invest in Mid (C3).', 'neither the own lane nor the jungle is a lane to play through');
+  assert.match(t.When, /both early and later/);
+  assert.match(t['Win by'], /range/);
+  assert.match(t.Objectives, /contest every one/);
+  assert.match(t['Watch out'], /physical damage: buy armor/);
+  assert.match(plain(text('jungle')[0].text), /^They are faster against C6: avoid 1v1s/);
+  assert.equal(plain(text('').find((x) => x.title === 'Map').text), 'Play through Top (C1). Do not invest in Mid (C3).');
 });
 
-test('match text: the tempo matches the numbers in every case', () => {
+test('match text: the timing matches the numbers in every case', () => {
   for (const early of [-3, 0, 3]) for (const later of [-3, 0, 3]) {
-    const { Tempo } = textOf({ early, later });
-    assert.ok(Tempo.length > 20);
-    if (early > 0 && later < 0) assert.match(Tempo, /You are stronger in the first/);
-    if (early < 0 && later > 0) assert.match(Tempo, /They are stronger .* you are later/);
+    const { When } = textOf({ early, later });
+    if (!early && !later) assert.equal(When, undefined);
+    else assert.ok(When.length > 20);
+    if (early > 0 && later < 0) assert.match(When, /^Stronger in the first/);
+    if (early < 0 && later > 0) assert.match(When, /^They are stronger .* comes later/);
   }
 });
 
@@ -48,13 +56,17 @@ test('reasons: champions are named after what they bring', () => {
   assert.match(focusText({ kind: 'carry', championId: 5 }, nameOf), /^C5 /);
 });
 
-test('match text: enemy players are told only when there is something to say', () => {
-  const text = (players) => { const t = matchText({ plan: base, players, nameOf }).find((x) => x.title === 'Enemy players'); return t && plain(t.text); };
-  assert.equal(text([]), undefined);
-  assert.equal(
-    text([{ role: 'top', championId: 1, kinds: ['dies', 'new'], deaths: 9.14 }, { role: 'middle', championId: 2, kinds: ['safe'], deaths: 4 }]),
-    'Die often, look for kills: C1 (Top, 9.1). New to their champion, test them early: C1 (Top). Rarely die, do not force it: C2 (Mid, 4.0).',
-  );
+test('match text: the lane opponent is read in the own lane, the others are targets', () => {
+  const lanes = [{ role: 'top', ours: 9, theirs: 1, diff: 0, call: 'even' }];
+  const text = (players) => Object.fromEntries(matchText({ plan: { ...base, lanes }, role: 'top', players, nameOf }).map((x) => [x.title, plain(x.text)]));
+  assert.equal(text([]).Targets, undefined);
+  const t = text([
+    { role: 'top', championId: 1, kinds: ['dies', 'new'], deaths: 9.14 },
+    { role: 'middle', championId: 2, kinds: ['safe'], deaths: 4 },
+    { role: 'bottom', championId: 3, kinds: ['dies'], deaths: 9 },
+  ]);
+  assert.match(t['Your lane'], /This player dies often: look for kills\. This player is new to the champion: test them early\.$/);
+  assert.equal(t.Targets, 'Die often: C3 (Bot). Hard to kill: C2 (Mid).');
 });
 
 test('match text: the words that matter are marked, and every mark becomes a tag', () => {

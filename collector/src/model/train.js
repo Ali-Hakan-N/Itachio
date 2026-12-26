@@ -664,6 +664,28 @@ function train(matches, ctx, options = {}) {
 }
 
 /**
+ * One fit with settings a training already chose (model.groups, model.lambdas), without
+ * tuning, cross-validation or the latent and style layers: for measuring on matches it never
+ * saw (weights.js). Returns the same shape as train().
+ */
+function refit(matches, ctx, { groups, lambdas }, options = {}) {
+  const o = { ...DEFAULTS, ...options };
+  const log = o.log || (() => {});
+  const D = design(matches, ctx, o.folds);
+  const rows = matches.map((_, i) => i);
+  const early = earlyModel(D, matches, { folds: o.folds, minMatches: o.earlyMinMatches ?? EARLY_MIN_MATCHES, codes: GROUP_CODE, log: () => {} });
+  if (early) appendColumns(D, EARLY_KEYS, EARLY_PARTS.map((p) => early.features[p]), 'e');
+  const cfg = { groups: new Set(groups.filter((g) => g !== 'e' || early)), tau: { ...FIXED_TAU, ...lambdas.tau }, fm: null, adaptive: new Set(lambdas.adaptive || []) };
+  const fitRows = subsample(rows, o.maxTuneRows);
+  const params = fit(D, fitRows, cfg, { iters: o.tuneIters, effectiveRows: rows.length });
+  const se = standardErrors(D, fitRows, params, cfg, rows.length);
+  return {
+    keys: D.keys, w: params.w, bias: params.bias, lambdas, se, groups: [...cfg.groups], fm: null,
+    early: earlyResult(D, early, cfg, params, se, log), composition: null, metrics: { matches: rows.length },
+  };
+}
+
+/**
  * Early game layer in win terms. When it was kept, every column's early weight times the
  * win model's weight for that part: what a champion (c, o) or a pair (s, v) is worth in
  * log-odds of winning through the early game. Returns null without early data.
@@ -686,4 +708,4 @@ function earlyResult(D, early, cfg, params, se, log) {
   return out;
 }
 
-module.exports = { train, fit, design, predict, appendColumns, recencyWeights, selectRecency, LAYERS };
+module.exports = { train, refit, fit, design, predict, appendColumns, recencyWeights, selectRecency, LAYERS };

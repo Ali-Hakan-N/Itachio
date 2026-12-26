@@ -13,6 +13,12 @@ const logLoss = (logit, win) => {
   return -(win ? Math.log(p) : Math.log(1 - p));
 };
 
+// MetaSRC numbers patches by year (26.24), Riot's matches by season (16.24): the same patch
+const samePatch = (a, b) => {
+  const [x, y] = [a, b].map((p) => String(p || '').split('.').map(Number));
+  return x.length === 2 && y.length === 2 && x[1] === y[1] && (x[0] - y[0]) % 10 === 0;
+};
+
 function prepareMetaSource(snapshot) {
   const data = snapshot.data || snapshot;
   const meta = new Map();
@@ -91,7 +97,7 @@ function makeOutOfTimeObservations(matches, { modelSnapshot, sourceSnapshots, ex
   if (!Number.isFinite(modelTime)) return [];
   const predict = matchLogit(modelSnapshot.data);
   const orderedSources = [...sourceSnapshots]
-    .filter((snapshot) => snapshot.patch === modelSnapshot.patch && Number.isFinite(Date.parse(snapshot.collected_at)))
+    .filter((snapshot) => samePatch(snapshot.patch, modelSnapshot.patch) && Number.isFinite(Date.parse(snapshot.collected_at)))
     .sort((a, b) => Date.parse(b.collected_at) - Date.parse(a.collected_at));
   const prepared = new Map(orderedSources.map((snapshot) => [snapshot.id, prepareMetaSource(snapshot)]));
   const out = [];

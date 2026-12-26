@@ -9,7 +9,7 @@ const { parseEndOfGame, parsePlayers } = require('./endofgame');
 globalThis.Recommend = globalThis.Recommend || require('../renderer/recommend');
 const { Engine } = require('../renderer/model');
 const { planItems } = require('./itemplan');
-const { enemiesOf, summarize, historyPath, masteryPath, rankedPath } = require('./scout');
+const { playersOf, summarize, historyPath, masteryPath, rankedPath } = require('./scout');
 
 /**
  * What the team's games with one five say about the enemy champions: { championId: [games, our wins] }.
@@ -296,41 +296,43 @@ class AppCore extends EventEmitter {
     }
   }
 
-  // The enemy players, for the game plan and their own page: read once the game has started, one
+  // The ten players, for the game plan and their own page: read once the game has started, one
   // request after the other (the client times out on several at once), shown as they come in.
-  // Everyone's rank and mastery first (at once), then their last games, then the long history.
+  // Everyone's rank and mastery first (at once), then their last games, the enemy's before ours.
   async #scout() {
     const gameId = this.state.draft?.gameId;
     if (!gameId || this.scouting === gameId) return;
     this.scouting = gameId;
     const here = () => this.state.draft?.gameId === gameId;
-    let enemies = [];
+    let queue = 'solo';
+    let found = [];
     for (let i = 0; i < SCOUT_TRIES && here(); i += 1) {
       const session = await this.lcu.get('/lol-gameflow/v1/session').catch(() => null);
-      enemies = enemiesOf(session, this.state.lcu.summoner?.puuid);
-      if (enemies.length) break;
+      found = playersOf(session, this.state.lcu.summoner?.puuid);
+      queue = session?.gameData?.queue?.id === 440 ? 'flex' : 'solo';
+      if (found.length) break;
       await new Promise((r) => setTimeout(r, SCOUT_RETRY_MS).unref?.());
     }
     const ask = (path, ms = SCOUT_TIMEOUT_MS) => this.lcu.get(path, ms).catch(() => null);
-    const raw = new Map(enemies.map((e) => [e.championId, { championId: e.championId, history: null, mastery: null, ranked: null }]));
+    const raw = new Map(found.map(({ puuid: _, ...p }) => [p.championId, { ...p, history: null, mastery: null, ranked: null }]));
     const players = {};
     const show = (championId) => {
       players[championId] = summarize(raw.get(championId));
-      if (here()) this.#emit({ scout: { gameId, players: { ...players } } });
+      if (here()) this.#emit({ scout: { gameId, queue, players: { ...players } } });
     };
-    for (const { puuid, championId } of enemies) {
+    for (const { puuid, championId } of found) {
       if (!here()) return;
       Object.assign(raw.get(championId), { mastery: await ask(masteryPath(puuid)), ranked: await ask(rankedPath(puuid)) });
       show(championId);
     }
     const history = (puuid) => ask(historyPath(puuid), SCOUT_HISTORY_TIMEOUT_MS);
-    for (const { puuid, championId } of enemies) {
+    for (const { puuid, championId } of found) {
       if (!here()) return;
       const answer = (await history(puuid)) || (await history(puuid));
       raw.get(championId).history = answer?.games?.games || [];
       show(championId);
     }
-    this.log.info?.('scout', `${enemies.length} enemy players, ${Object.values(players).filter((p) => p.games).length} with games`);
+    this.log.info?.('scout', `${found.length} players, ${Object.values(players).filter((p) => p.games).length} with games`);
   }
 
   // Bans lean on what this exact five struggled against: read their games together

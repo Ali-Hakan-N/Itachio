@@ -20,6 +20,7 @@ const { analyzeBuilds, loadDdragon } = require('./builds');
 const { laneLeads } = require('./lanes');
 const { makeOutOfTimeObservations, selectModelWeight, MAX_MODEL_WEIGHT } = require('./ensemble');
 const { traitProfiles } = require('./traits');
+const { learnBlind, publishWeights } = require('./weights');
 
 const DATA_DIR = path.join(__dirname, '..', '..', 'data', 'matches');
 const SCORE_SD = 15;
@@ -513,10 +514,10 @@ async function loadTags(client) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Trains in a worker thread; resolves null if shouldStop() turned true and the training was stopped
-function trainInWorker({ matches, share, tags, log, shouldStop, pollMs = BUSY_POLL_MS, options = {} }) {
+function trainInWorker({ matches, share, tags, patch, log, shouldStop, pollMs = BUSY_POLL_MS, options = {} }) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(path.join(__dirname, 'worker.js'), {
-      workerData: { matches, share: [...share], tags: [...tags], options },
+      workerData: { matches, share: [...share], tags: [...tags], options, patch },
     });
     let stopped = false;
     const timer = setInterval(async () => {
@@ -662,6 +663,7 @@ async function trainAndPublish({ client, patch, log, waitMs = 0, ignoreBusy = fa
     matches,
     share,
     tags,
+    patch,
     log,
     shouldStop: async () => {
       if (ignoreBusy) return false;
@@ -709,6 +711,7 @@ async function trainAndPublish({ client, patch, log, waitMs = 0, ignoreBusy = fa
   const ids = check(await client.from('model_snapshots').select('id').order('id', { ascending: false }));
   const old = ids.slice(KEEP_SNAPSHOTS).map((r) => r.id);
   if (old.length) check(await client.from('model_snapshots').delete().in('id', old));
+  await publishWeights(client, { terms: model.learned?.terms, blind: learnBlind(data) }, log).catch((err) => log(`weights: not published (${err.message})`));
   await publishBuilds(client, matches, patch, log, ensemble?.modelWeight ?? undefined).catch((err) => log(`builds: failed (${err.message})`));
   log(`model: uploaded (${data.syn.length} synergy and ${data.vs.length} matchup weights, early game ${data.synE.length} + ${data.vsE.length})`);
   return m;

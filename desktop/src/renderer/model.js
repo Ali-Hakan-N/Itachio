@@ -152,9 +152,37 @@
   const BAN_MIN_GAMES = 20; // champion:role pairs with fewer games are not considered for bans
   const ANSWER_MIN_GAMES = 20; // enemy answers considered when looking ahead
 
-  const cache = new WeakMap();
+  // The weights above are where the app starts. The collector measures them against results
+  // (collector/src/model/weights.js) and publishes what it found, which comes with the model as
+  // model.learned; useWeights puts that in their place, one by one: whatever is missing, or not a number, stays as written here.
+  //   terms     multipliers of the hand-set terms: known duos, damage split, missing traits, no
+  //             common plan, plan support, lost lanes and lost matchups
+  //   blind     PICK_BLIND; personal: the share of a gain and of a loss that counts
+  //   scout     usual deaths by role, the prior behind a player's own, the odds lost on a new champion
+  //   player    playerScore: what a player's last games say about the next one
+  const DEFAULT_WEIGHTS = {
+    terms: { pairs: 1, damage: 1, needs: 1, coherence: 1, plan: 1, lane: 1, counter: 1 },
+    blind: PICK_BLIND,
+    personal: { gain: PERSONAL_GAIN, loss: 1 },
+    scout: { deaths: { top: 6.9, jungle: 6.8, middle: 6.6, bottom: 7.4, utility: 7.5 }, prior: 10, newOdds: 0.12 },
+    player: { championWins: 0.1, allWins: 0, championPlay: 0.7, allPlay: 0.4, games: 0.01, center: 0, sd: 0.12, top: 0.45, jungle: 0.81, middle: 0.71, bottom: 0.78, utility: 0.82 },
+  };
+  let W = DEFAULT_WEIGHTS;
+  let weightsFrom = null;
+  function useWeights(learned) {
+    if ((learned || null) === weightsFrom) return;
+    weightsFrom = learned || null;
+    const value = (x) => (x && typeof x === 'object' ? x.value : x);
+    const merge = (base, own) => Object.fromEntries(Object.entries(base).map(([k, v]) => [k,
+      typeof v === 'object' ? merge(v, own?.[k]) : Number.isFinite(value(own?.[k])) ? value(own[k]) : v]));
+    W = merge(DEFAULT_WEIGHTS, learned);
+    cache = new WeakMap(); // the per-model caches hold numbers made with the old weights
+  }
+
+  let cache = new WeakMap();
   let learnedFrom = null; // the model whose measured traits are in use
   function index(model) {
+    useWeights(model.learned);
     if (learnedFrom !== model && Traits?.useLearnedTraits) {
       learnedFrom = model;
       Traits.useLearnedTraits(model.traitProfile);
@@ -408,6 +436,9 @@
   // Hand-made duo prior (curated pairs and trait fits, traits.js): results are too noisy to
   // teach most duos, so this keeps the known ones in the suggestions
   function pairPrior(ix, a, b) {
+    return W.terms.pairs * knownPair(ix, a, b);
+  }
+  function knownPair(ix, a, b) {
     if (!Traits || ix.heuristics === false) return 0;
     const key = a < b ? a * 4096 + b : b * 4096 + a;
     ix.pairPriors ||= new Map();
@@ -422,13 +453,17 @@
   // Composition rules of a team (damage split, frontline, CC, engage, one plan), as a loss in logit
   function teamFit(ix, ids) {
     if (!Traits || ix.heuristics === false) return { penalty: 0, lacking: [] };
-    return Traits.teamFit(ids.map((id) => ({ id, tag: ix.tags.get(id) })));
+    const fit = Traits.teamFit(ids.map((id) => ({ id, tag: ix.tags.get(id) })));
+    const damage = W.terms.damage * fit.damage;
+    const needs = W.terms.needs * fit.needs;
+    const coherence = W.terms.coherence * fit.coherence;
+    return { ...fit, damage, needs, coherence, penalty: damage + needs + coherence };
   }
 
   // How much a candidate supports the plan its allies are building, as a gain in logit
   function planFit(ix, allyIds, id) {
     if (!Traits || ix.heuristics === false) return 0;
-    return ix.sd * Traits.planSupport(allyIds.map((a) => ({ id: a, tag: ix.tags.get(a) })), { id, tag: ix.tags.get(id) });
+    return W.terms.plan * ix.sd * Traits.planSupport(allyIds.map((a) => ({ id: a, tag: ix.tags.get(a) })), { id, tag: ix.tags.get(id) });
   }
 
   // Style of a team: the sum of its champions' style numbers, plus an expected future part
@@ -522,12 +557,24 @@
     return (ix.laneTools = { sdOf, laneOf });
   }
 
+  // What an uncertain strength loses: standard errors beyond the role's usual one
+  const doubtOf = (ix, e, r) => (e && e.se ? UNCERTAINTY_Z * Math.max(0, e.se - ix.seRef[r]) : 0);
+
+  // Countered (see COUNTER_CALL): the lane loss beyond the threshold and the lost matchup, in log-odds
+  function counterLoss(ix, r, laneDiff, laneMatchup) {
+    const tools = laneTools(ix);
+    return {
+      lane: tools ? LANE_PENALTY * Math.max(0, -laneDiff - COUNTER_CALL * tools.sdOf[r]) : 0,
+      matchup: MATCHUP_PENALTY * Math.max(0, -laneMatchup - MATCHUP_CALL * ix.sd),
+    };
+  }
+
   // future: { allyStyle, enemyStyle } expected styles of the picks still to come (or null)
   function scoreOne(ix, championId, r, allies, enemies, future = null) {
     const self = `${championId}:${r}`;
     const e = ix.champ.get(self);
     const share = e ? e.share : 0;
-    const doubt = e && e.se ? UNCERTAINTY_Z * Math.max(0, e.se - ix.seRef[r]) : 0;
+    const doubt = doubtOf(ix, e, r);
     const base = (e ? e.w : 0) + ix.off[r] * -Math.log(Math.max(share, ix.floor)) - ix.center - doubt;
     const tag = ix.tags.get(championId) || 'None';
     // Champions never seen in this role have no standard error: treat them as very unsure
@@ -595,10 +642,12 @@
 
     // Countered (see COUNTER_CALL): the lane loss beyond the threshold and the lost matchup cost
     // extra; what the pick does for the composition makes up for a part at most
-    const laneLoss = tools ? Math.max(0, -laneDiff - COUNTER_CALL * tools.sdOf[r]) : 0;
-    let lanePenalty = LANE_PENALTY * laneLoss + MATCHUP_PENALTY * Math.max(0, -laneMatchup - MATCHUP_CALL * ix.sd);
-    lanePenalty -= Math.min(LANE_FORGIVEN * lanePenalty, Math.max(0, comp) / LANE_AMORTIZE);
-    const countered = Math.min(1, lanePenalty / (0.5 * ix.sd)); // 1: it costs half a standard deviation of strength
+    const loss = counterLoss(ix, r, laneDiff, laneMatchup);
+    const forgive = (x) => x - Math.min(LANE_FORGIVEN * x, Math.max(0, comp) / LANE_AMORTIZE);
+    const lanePenalty = forgive(W.terms.lane * loss.lane + W.terms.counter * loss.matchup);
+    // How badly it is countered is a fact about the lane, however much results say it costs.
+    // 1: half a standard deviation of strength with the hand-set weights
+    const countered = Math.min(1, forgive(loss.lane + loss.matchup) / (0.5 * ix.sd));
 
     const before = base + syn + mu + comp;
     const logit = before - lanePenalty;
@@ -764,7 +813,7 @@
   // The patch and team statistics are games of the season too: they do not add to it, they
   // move it toward their own value by how many games back them (PERSONAL_SHIFT_PRIOR).
   const PERSONAL_DEFAULTS = {
-    weight: PERSONAL_WEIGHT, cap: PERSONAL_CAP, mainGain: MAIN_CAP_GAIN, gain: PERSONAL_GAIN,
+    weight: PERSONAL_WEIGHT, cap: PERSONAL_CAP, mainGain: MAIN_CAP_GAIN,
     shiftPrior: PERSONAL_SHIFT_PRIOR, countered: PERSONAL_COUNTERED, merge: 'shift', soft: true,
   };
   /**
@@ -774,7 +823,7 @@
    * merge 'sum' adds the sources up, soft false clips at the cap).
    */
   function personalDelta(personal, { championId, role, tag = 'None', sd, laneKnown = 0 }, options = {}) {
-    const o = { ...PERSONAL_DEFAULTS, ...options };
+    const o = { ...PERSONAL_DEFAULTS, ...W.personal, ...options };
     if (!personal) return { delta: 0, games: 0 };
     const read = (src) => {
       if (!src) return null;
@@ -796,7 +845,7 @@
     // Comfort matters most in a blind pick; once the lane opponent is on the board the
     // matchup takes over part of it
     const x = o.weight * (1 - o.countered * laneKnown) * sum;
-    const reward = (delta) => (delta > 0 ? o.gain * delta : delta);
+    const reward = (delta) => (delta > 0 ? o.gain : o.loss) * delta;
     if (!Number.isFinite(o.cap)) return { delta: reward(x), games };
     const cap = o.cap * sd * (1 + o.mainGain * mainMastery(personal, championId, role));
     // Soft cap: big effects flatten out instead of all sitting at the same ceiling
@@ -953,7 +1002,7 @@
       const { r, home } = byCell.get(cellId);
       const now = visible(r.p.position);
       const seen = now + (1 - now) * slots[slot];
-      const blind = (PICK_BLIND[r.p.position] ?? 5) * Math.max(PICK_COUNTER_MIN[r.p.position] ?? 0, counterValue(r.poolDepth));
+      const blind = (W.blind[r.p.position] ?? 5) * Math.max(PICK_COUNTER_MIN[r.p.position] ?? 0, counterValue(r.poolDepth));
       const shown = Math.min(1, Math.max(0, now - PICK_SHOWN[0]) / (PICK_SHOWN[1] - PICK_SHOWN[0]));
       return blind * (1 - seen) + (PICK_EAGER[r.p.position] ?? 40) * shown * slot + PICK_TRADE * Math.abs(home - slot);
     };
@@ -1161,6 +1210,35 @@
     return { ...parts, logit: parts.champions + parts.synergy + parts.matchups + parts.composition };
   }
 
+  /**
+   * What every hand-set term gives one side of a final draft beyond the other, in log-odds,
+   * as the app would add it with the default weights: { name: ours - theirs }. The collector
+   * (model/weights.js) fits results on these to learn how much each really counts.
+   * allies / enemies: five champion ids in role order.
+   */
+  function draftTerms({ model, allies, enemies }) {
+    const ix = index(model);
+    const tools = laneTools(ix);
+    const member = (id) => ({ id, tag: ix.tags.get(id) });
+    const side = (us, them) => {
+      const fit = Traits.teamFit(us.map(member));
+      const out = { pairs: 0, damage: -ix.sd * fit.damage, needs: -ix.sd * fit.needs, coherence: -ix.sd * fit.coherence, plan: 0, doubt: 0, lane: 0, counter: 0 };
+      us.forEach((c, r) => {
+        for (let j = r + 1; j < 5; j++) out.pairs += knownPair(ix, c, us[j]);
+        out.plan += ix.sd * Traits.planSupport(us.filter((_, i) => i !== r).map(member), member(c));
+        const e = ix.champ.get(`${c}:${r}`);
+        out.doubt -= doubtOf(ix, e, r);
+        const loss = counterLoss(ix, r, tools ? tools.laneOf(r, c, them[r]).diff : 0, matchup(ix, c, r, them[r], r));
+        out.lane -= loss.lane;
+        out.counter -= loss.matchup;
+      });
+      return out;
+    };
+    const a = side(allies, enemies);
+    const b = side(enemies, allies);
+    return Object.fromEntries(Object.keys(a).map((k) => [k, a[k] - b[k]]));
+  }
+
   /** Probability that our team wins with this final draft (winParts added up) */
   function winChance(args) {
     return 1 / (1 + Math.exp(-winParts(args).logit));
@@ -1245,13 +1323,11 @@
   // Enemy players (main/scout.js). Over 5,119 games of 12 players, how often one died in the
   // last 20 games carried over to the next one by two thirds; on a new champion the lane went
   // slightly worse. The win rate of the last games said nothing about the next: not used.
-  const SCOUT_DEATHS = [6.9, 6.8, 6.6, 7.4, 7.5]; // usual deaths per 30 minutes, by role
-  const SCOUT_PRIOR = 10; // games at which half of a player's difference counts (two thirds at 20)
+  // The usual deaths per 30 minutes and how much of a difference counts: DEFAULT_WEIGHTS.scout
   const SCOUT_MIN_GAMES = 8;
   const SCOUT_CALL = 1.2; // deaths per 30 minutes from the usual, from which it is told
   const SCOUT_RANGE = [-0.25, 0.4]; // how far it may move what helping against that player is worth
   const SCOUT_NEW_POINTS = 5000; // mastery points: about the first five games on a champion
-  const SCOUT_NEW_ODDS = 0.12; // log-odds of the lane lost on a new champion
 
   /**
    * What an enemy player's last games say in role r: { worth, odds, kinds, deaths, games }.
@@ -1262,16 +1338,42 @@
     const out = { worth: 1, odds: 0, kinds: [], deaths: player?.deaths ?? null, games: player?.games || 0 };
     if (!player) return out;
     if (out.games >= SCOUT_MIN_GAMES && out.deaths !== null) {
-      const more = out.deaths - SCOUT_DEATHS[r];
-      const kept = more * (out.games / (out.games + SCOUT_PRIOR));
-      out.worth = 1 + Math.max(SCOUT_RANGE[0], Math.min(SCOUT_RANGE[1], kept / SCOUT_DEATHS[r]));
+      const usual = W.scout.deaths[ROLES[r]];
+      const more = out.deaths - usual;
+      const kept = more * (out.games / (out.games + W.scout.prior));
+      out.worth = 1 + Math.max(SCOUT_RANGE[0], Math.min(SCOUT_RANGE[1], kept / usual));
       if (Math.abs(more) >= SCOUT_CALL) out.kinds.push(more > 0 ? 'dies' : 'safe');
     }
     if (player.points !== null && player.points !== undefined && player.points < SCOUT_NEW_POINTS) {
-      out.odds = SCOUT_NEW_ODDS;
+      out.odds = W.scout.newOdds;
       out.kinds.push('new');
     }
     return out;
+  }
+
+  /**
+   * What a player's last games say about their next one, as the features the collector fits:
+   * results and play (log of kills and assists over deaths) on the champion and on all
+   * champions, against the role's usual (roleMean), few games counting less.
+   */
+  const PLAYER_PRIOR = 10; // games of an average player every average starts from
+  function playerFeatures({ champion, recent }, roleMean) {
+    const wins = (x) => (x.wins - x.games / 2) / (x.games + PLAYER_PRIOR);
+    const play = (x) => (x.games * ((x.play ?? roleMean) - roleMean)) / (x.games + PLAYER_PRIOR);
+    return { championWins: wins(champion), allWins: wins(recent), championPlay: play(champion), allPlay: play(recent), games: Math.log1p(champion.games) };
+  }
+  const PLAYER_MIN_GAMES = 5;
+  /**
+   * How well a player can be expected to do on their champion, 0-100 (50: like the average
+   * player measured), for the Players page only: it changes no other score. player: summarize()
+   * of main/scout.js. Null with too few games.
+   */
+  function playerScore(player, position) {
+    if (!player?.recent || player.recent.games < PLAYER_MIN_GAMES || !(position in W.blind)) return null;
+    const w = W.player;
+    const f = playerFeatures(player, w[position]);
+    const z = (Object.entries(f).reduce((a, [k, v]) => a + w[k] * v, 0) - w.center) / Math.max(1e-6, w.sd);
+    return Math.round(50 + 50 * Math.tanh(SPREAD * z));
   }
 
   /** The enemy players worth a word: [{ role, championId, kinds, deaths, games }], in role order */
@@ -1630,33 +1732,22 @@
     const ix = index(args.model);
     const ownAssignments = roleAssignments(ix, ownPicks);
     const enemyAssignments = roleAssignments(ix, enemyPicks, ownPicks);
+    // What this champion adds, beyond an average pick, in the calibrated log-odds of MetaSRC's
+    // numbers: the same thing the model's logit says, so the two blend and share one score scale
     const totals = [0, 0, 0];
     let probabilitySum = 0;
     for (const own of ownAssignments) for (const enemy of enemyAssignments) {
       const probability = own.probability * enemy.probability;
-      const ownTeam = new Array(5).fill(null);
-      const enemyTeam = new Array(5).fill(null);
-      ownPicks.forEach((pick, i) => { ownTeam[own.roles[i]] = pick.championId; });
-      enemyPicks.forEach((pick, i) => { enemyTeam[enemy.roles[i]] = pick.championId; });
-      for (let role = 0; role < 5; role++) {
-        if (ownTeam[role]) totals[0] += probability * strength(ownTeam[role], role);
-        if (enemyTeam[role]) totals[0] -= probability * strength(enemyTeam[role], role);
-        for (let other = role + 1; other < 5; other++) {
-          if (ownTeam[role] && ownTeam[other]) totals[1] += probability * synergy(ownTeam[role], role, ownTeam[other]);
-          if (enemyTeam[role] && enemyTeam[other]) totals[1] -= probability * synergy(enemyTeam[role], role, enemyTeam[other]);
-        }
-        for (let enemyRole = 0; enemyRole < 5; enemyRole++) {
-          if (ownTeam[role] && enemyTeam[enemyRole]) totals[2] += probability * matchup(ownTeam[role], role, enemyTeam[enemyRole], enemyRole);
-        }
-      }
+      const role = own.roles[0];
+      totals[0] += probability * strength(modelRow.championId, role);
+      ownPicks.slice(1).forEach((pick) => { totals[1] += probability * synergy(modelRow.championId, role, pick.championId); });
+      enemyPicks.forEach((pick, i) => { totals[2] += probability * matchup(modelRow.championId, role, pick.championId, enemy.roles[i]); });
       probabilitySum += probability;
     }
-    const features = probabilitySum ? totals.map((value) => value / probabilitySum) : totals;
-    const metaLogit = calibration.weights[0] + features.reduce((sum, value, i) =>
-      sum + calibration.weights[i + 1] * ((value - calibration.mean[i]) / calibration.sd[i]), 0);
+    if (!probabilitySum) return null;
+    const metaLogit = totals.reduce((sum, value, i) => sum + (calibration.weights[i + 1] * value) / probabilitySum / calibration.sd[i], 0);
     if (!Number.isFinite(metaLogit)) return null;
-    const blendedLogit = weights.model * modelRow.logit + weights.metasrc * metaLogit;
-    return Math.round(100 / (1 + Math.exp(-Math.max(-30, Math.min(30, blendedLogit)))));
+    return Math.round(toScore(ix, weights.model * modelRow.logit + weights.metasrc * metaLogit));
   }
 
   function withMetaFallback(modelRow, metaRow, model, args) {
@@ -1762,6 +1853,7 @@
     gamePlan: (args) => (has(args.model) ? gamePlan(args) : null),
     jungleFocus: (args) => (has(args.model) ? jungleFocus(args) : null),
     scoutEnemies: (args) => (has(args.model) ? scoutEnemies(args) : []),
+    playerScore,
     lineupRoles,
     personalFor,
   };
@@ -1769,7 +1861,7 @@
   // The constants behind the score scale, for the tests that keep the comments honest
   const SCALE = { SPREAD, PERSONAL_CAP, PERSONAL_GAIN, MAIN_CAP_GAIN, PERSONAL_COUNTERED, BAN_UNIT, LANE_CALL, COMFORT_TOP, COMFORT_SLOTS };
   const strengthSd = (model) => index(model).sd;
-  const api = { recommend, evaluate, recommendBans, guessRoles, gamePlan, winChance, winParts, personalFor, personalDelta, strengthSd, lineupRoles, Engine, ROLES, SCALE };
+  const api = { recommend, evaluate, recommendBans, guessRoles, gamePlan, winChance, winParts, draftTerms, playerFeatures, useWeights, DEFAULT_WEIGHTS, personalFor, personalDelta, strengthSd, lineupRoles, Engine, ROLES, SCALE };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.Engine = Engine;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -102,9 +102,10 @@ function statsFrom(data, byPlayer, mastery, patches) {
  * @param byPlayer  Map player id -> games (gamesFromRows)
  * @param variants  [{ name, options | null }]; null options = no personal layer
  * @param mastery   optional Map player id -> Map champion id -> 0..1
+ * @param onGame    optional: called with { z, delta, win, variant } for every predicted game
  * @returns { folds, games, results: [{ name, n, logLoss, brier, meanAbsDelta, seVsFirst }] }
  */
-function backtestPersonal({ data, byPlayer, variants, mastery = new Map(), folds = FOLDS }) {
+function backtestPersonal({ data, byPlayer, variants, mastery = new Map(), folds = FOLDS, onGame = null }) {
   const logit = matchLogit(data);
   const sd = Engine.strengthSd(data);
   const tags = data.tags || {};
@@ -135,6 +136,7 @@ function backtestPersonal({ data, byPlayer, variants, mastery = new Map(), folds
         const d = options && personal
           ? Engine.personalDelta(personal, { championId, role: ROLES[g.role], tag: tags[championId] || 'None', sd, laneKnown: 0 }, options).delta
           : 0;
+        if (onGame) onGame({ z, delta: d, win: y, variant: i });
         const p = Math.min(1 - 1e-9, Math.max(1e-9, sigmoid(z + d)));
         r.n++;
         const loss = y ? -Math.log(p) : -Math.log(1 - p);

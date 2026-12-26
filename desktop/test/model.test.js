@@ -450,10 +450,9 @@ test('draft predictions retain MetaSRC as a confidence-weighted cold-start prior
       metaCalibration: { mean: [0, 0, 0], sd: [1, 1, 1], weights: [0, 1, 0, 0] },
     },
   };
-  const base = evaluate({ model: tunedModel, championId: 1, role: 'top' });
   const tuned = Engine.evaluate({ stats, model: tunedModel, championId: 1, role: 'top' });
   assert.equal(tuned.weights.model, 1, 'a tuned blend weight does not hand a well covered pick to MetaSRC');
-  assert.equal(tuned.score, Math.round(100 / (1 + Math.exp(-base.logit))));
+  assert.equal(tuned.score, proven.score, 'the calibrated blend stays on the 0-100 scale of every other score');
 });
 
 test('adaptive draft weights favor MetaSRC early and increase model share with current-patch matches', () => {
@@ -686,4 +685,31 @@ test('pick order: a narrow pool picks blind first, a deep pool keeps the counter
   // Mid with one safe champion picks it blind, the top with a deep pool waits to counter
   assert.deepEqual(order([pick(1, 'top', 8), pick(2, 'middle', 1)]), [2, 1]);
   assert.deepEqual(order([pick(1, 'middle', 8), pick(2, 'top', 0.5)]), [2, 1]);
+});
+
+test('learned weights: they replace the hand-set ones that come with the model, and only those', () => {
+  // Four marksmen next to a fifth: all physical damage, no frontline
+  const four = [9011, 9012, 9013, 9014].map((championId, i) => ({ championId, position: ['jungle', 'middle', 'bottom', 'utility'][i] }));
+  const tagged = { ...model, heuristics: true, tags: { ...model.tags, 1: 'Marksman', 9011: 'Marksman', 9012: 'Marksman', 9013: 'Marksman', 9014: 'Marksman' } };
+  const damageOf = (m) => {
+    const { damage, needs } = evaluate({ model: m, championId: 1, role: 'top', allies: four }).parts;
+    return damage + needs;
+  };
+  const written = damageOf(tagged);
+  assert.ok(written < 0);
+  const off = damageOf({ ...tagged, learned: { terms: { damage: { value: 0 }, needs: { value: 0 } } } });
+  assert.equal(Math.abs(off), 0, 'a term that says nothing about winning is gone');
+  const twice = damageOf({ ...tagged, learned: { terms: { damage: { value: 2 }, needs: { value: 2 }, pairs: { value: 'x' } } } });
+  assert.ok(Math.abs(twice - 2 * written) < 1e-9);
+  assert.equal(damageOf(tagged), written, 'a model without learned weights scores as before');
+});
+
+test('player score: play on the champion moves it, few games stay near the middle, none give no score', () => {
+  const rec = (games, wins, play) => ({ games, wins, play });
+  const score = (champion, recent = rec(40, 20, 0.45)) => Engine.playerScore({ champion, recent }, 'top');
+  assert.ok(score(rec(30, 18, 0.8)) > score(rec(30, 18, 0.45)) + 10);
+  assert.ok(score(rec(30, 12, 0.1)) < 40);
+  assert.ok(Math.abs(score(rec(1, 1, 2)) - 50) < 40 && score(rec(1, 1, 2)) < score(rec(30, 20, 1.2)));
+  assert.equal(score(rec(0, 0, null), rec(2, 1, 0.4)), null);
+  assert.equal(Engine.playerScore(null, 'top'), null);
 });

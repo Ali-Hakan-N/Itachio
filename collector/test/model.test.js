@@ -198,6 +198,7 @@ test('worker: trains in a background thread, and stops when asked', async () => 
   const { share } = roleShares(matches);
   const done = await trainInWorker({ matches, share, tags: new Map(), log: () => {}, shouldStop: async () => false, options: FAST });
   assert.ok(done && done.keys.length > 0 && done.w.length === done.keys.length);
+  assert.equal(done.learned, null, 'too few matches to measure the hand-set terms');
 
   const stopped = await trainInWorker({ matches, share, tags: new Map(), log: () => {}, shouldStop: async () => true, pollMs: 5 });
   assert.equal(stopped, null);

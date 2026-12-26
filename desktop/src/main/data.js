@@ -270,14 +270,17 @@ class DataStore {
 
   // Newest learned win model (collector/src/model), one JSON document, tagged with its snapshot id
   async loadModel() {
-    const [row, currentPatch] = await Promise.all([
+    const [row, currentPatch, learned] = await Promise.all([
       this.client.from('model_snapshots').select('id,data').order('id', { ascending: false }).limit(1).maybeSingle().then(check),
       this.client.from('app_meta').select('value,updated_at').eq('key', 'current_patch').maybeSingle().then(check).catch(() => null),
+      // How much the app's own terms count (collector/src/model/weights.js); without it they stay as written
+      this.client.from('app_meta').select('value').eq('key', 'learned_weights').maybeSingle().then(check).then((r) => (r ? JSON.parse(r.value) : null)).catch(() => null),
     ]);
     if (!row?.data) return null;
     const samePatch = !currentPatch?.value || currentPatch.value === row.data.patch;
     return {
       ...row.data,
+      learned,
       snapshotId: row.id,
       activePatch: currentPatch?.value || row.data.patch,
       patchMatches: samePatch ? Number(row.data.patchMatches) || 0 : 0,
