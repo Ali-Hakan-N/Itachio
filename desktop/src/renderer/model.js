@@ -131,9 +131,11 @@
   const NEW_ROLE = 0.5; // standard deviations lost on a role a known player never plays
   const ROLE_CHOICE = 0.3; // standard deviations for the roles a player chose (Team tab) or queued for
   const ROLE_EVIDENCE_GAMES = 250; // games of a champion in a role at which the model is trusted about 63% on it
-  const PICK_BLIND = { top: 18, middle: 17, bottom: 5, jungle: 5, utility: 4 }; // points of exposure to a counter while the opponent is unseen: every role wants to answer, top and mid most
-  const PICK_COUNTER_MIN = { top: 0.6, middle: 0.6, jungle: 0.5, bottom: 0.5, utility: 0.5 }; // share of the exposure that counts however narrow the pool
-  const PICK_EAGER = { top: 60, middle: 60, jungle: 40, bottom: 40, utility: 40 }; // points per slot of waiting once the opponent is on the board: that role picks next, top and mid first when several are shown
+  // Points of exposure to a counter while the opponent is unseen: every role wants to answer. Support
+  // and bot are the ones to pick blind, then jungle; top and mid only when nothing else is left
+  const PICK_BLIND = { top: 22, middle: 20, jungle: 8, bottom: 5, utility: 4 };
+  const PICK_COUNTER_MIN = { top: 0.75, middle: 0.75, jungle: 0.7, bottom: 0.5, utility: 0.5 }; // share of the exposure that counts however narrow the pool
+  const PICK_EAGER = { top: 80, middle: 80, jungle: 40, bottom: 40, utility: 40 }; // points per slot of waiting once the opponent is on the board: that role picks next, top and mid first when several are shown
   const PICK_SHOWN = [0.5, 0.8]; // chance that an enemy pick is the lane opponent: on the board from the first (more likely than not), for certain from the second
   const PICK_BOT_PARTNER = 0.5; // how much the other half of the enemy bot lane counts as our bot or support's opponent
   const PICK_TRADE = 0.5; // points per slot of distance from the client's order
@@ -976,14 +978,27 @@
     return utility(desired) - utility(current);
   }
 
+  /**
+   * The trades that lead from the client's order (rated) to the suggested one, at most two.
+   * Players who pick at the same time (simultaneousPickGroups: cell ids) are in no order among
+   * themselves: whoever is already in the right pair stays, only the others trade places.
+   */
   function pickOrderTrades(rated, suggested, simultaneousPickGroups = []) {
-    const simultaneousGroup = new Map();
-    simultaneousPickGroups.forEach((group, i) => group.forEach((cellId) => simultaneousGroup.set(cellId, i)));
+    const groupOf = new Map();
+    simultaneousPickGroups.forEach((group, i) => group.forEach((cellId) => groupOf.set(cellId, i)));
+    const groups = rated.map((r, i) => groupOf.get(r.p.cellId) ?? `slot${i}`);
+    const wanted = rated.map((r, i) => {
+      const together = suggested.filter((_, j) => groups[j] === groups[i]);
+      if (together.some((x) => x.p === r.p)) return r;
+      const here = rated.filter((_, j) => groups[j] === groups[i]);
+      const coming = together.filter((x) => !here.some((h) => h.p === x.p));
+      const leaving = here.filter((h) => !together.some((x) => x.p === h.p));
+      return coming[leaving.indexOf(r)];
+    });
     const trades = [];
     rated.forEach((r, i) => {
-      const next = suggested[i];
+      const next = wanted[i];
       if (!next || next.p === r.p) return;
-      if (simultaneousGroup.has(r.p.cellId) && simultaneousGroup.get(r.p.cellId) === simultaneousGroup.get(next.p.cellId)) return;
       if (!trades.some((trade) => trade.includes(r.p) || trade.includes(next.p))) trades.push([r.p, next.p]);
     });
     return trades.slice(0, 2);

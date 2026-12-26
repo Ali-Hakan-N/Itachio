@@ -729,48 +729,10 @@ function poolDepthOf(playerId, role) {
   return entries.length ? Engine.poolDepth(entries.filter((e) => e.role === role)) : null;
 }
 
-const pickOrderUi = { gameId: null, order: null, pending: null, pendingKey: null, timer: null, lockedSignature: null, dirty: false };
-const PICK_ORDER_STABILITY_MS = 2500; // a better order must hold this long before it replaces the shown one
-const PICK_ORDER_MIN_GAIN = 4; // points the plan must save to change it (see Engine.planPickOrder)
-const PICK_ORDER_URGENT = 20; // a saving this large (a lane opponent just showed) changes it at once
-
-// plan: Engine.planPickOrder result. The shown order is kept unless a new lock-in made another
-// order clearly cheaper, and that stays true for PICK_ORDER_STABILITY_MS; a lane opponent
-// that just showed moves its counter pick forward at once.
-function stabilizedPickOrder(d, rated, plan, lockedChanged) {
-  if (pickOrderUi.gameId !== d.gameId) {
-    clearTimeout(pickOrderUi.timer);
-    Object.assign(pickOrderUi, { gameId: d.gameId, order: null, pending: null, pendingKey: null, timer: null, lockedSignature: null, dirty: false });
-  }
-  if (lockedChanged) pickOrderUi.dirty = true;
-  const desired = plan.order;
-  // Whoever has locked in leaves the shown order; the others keep their places
-  const left = new Set(desired);
-  const previous = (pickOrderUi.order || []).filter((cellId) => left.has(cellId));
-  const sameSet = previous.length === desired.length;
-  const improvement = sameSet ? plan.costOf(previous) - plan.costOf(desired) : Infinity;
-  const result = Engine.stabilizePickOrder(sameSet ? previous : [], pickOrderUi.pending, desired, Date.now(), improvement >= PICK_ORDER_URGENT ? 0 : PICK_ORDER_STABILITY_MS, !pickOrderUi.order || pickOrderUi.dirty, improvement, PICK_ORDER_MIN_GAIN);
-  pickOrderUi.order = result.order;
-  pickOrderUi.pending = result.pending;
-  if (!result.pending) pickOrderUi.dirty = false;
-  const pendingKey = result.pending?.order.join(',') || null;
-  if (pendingKey !== pickOrderUi.pendingKey) {
-    clearTimeout(pickOrderUi.timer);
-    pickOrderUi.timer = null;
-    pickOrderUi.pendingKey = pendingKey;
-    if (pendingKey) {
-      const gameId = d.gameId;
-      pickOrderUi.timer = setTimeout(() => {
-        pickOrderUi.timer = null;
-        if (pickOrderUi.gameId !== gameId) return;
-        if (screen === 'main') renderMain();
-        autoSwapPickOrder();
-      }, PICK_ORDER_STABILITY_MS);
-    }
-  }
-  const byCell = new Map(rated.map((r) => [r.p.cellId, r]));
-  return pickOrderUi.order.map((cellId) => byCell.get(cellId)).filter(Boolean);
-}
+const shownOrder = PickOrder.createOrder(Engine);
+const swapper = PickOrder.createSwapper();
+let orderTimer = null;
+let swapTimer = null;
 
 // The suggested pick order and the trades it asks for: { suggested, trades }, or null when
 // fewer than two teammates are left to pick
@@ -778,25 +740,28 @@ function pickOrderState(d) {
   const byCell = new Map(d.ally.map((p) => [p.cellId, p]));
   const remaining = (d.allyPickOrder || []).map((c) => byCell.get(c)).filter((p) => p && !p.locked && p.position);
   if (remaining.length < 2) return null;
-  if (pickOrderUi.gameId !== d.gameId) {
-    clearTimeout(pickOrderUi.timer);
-    Object.assign(pickOrderUi, { gameId: d.gameId, order: null, pending: null, pendingKey: null, timer: null, lockedSignature: null });
-  }
   // The order depends on the locked picks and the roles only, never on hovers
-  const lockedSignature = [...d.ally, ...d.enemy].filter((p) => p.locked && p.championId).map((p) => `${p.cellId}:${p.championId}`).join(',');
-  const lockedChanged = pickOrderUi.lockedSignature !== null && pickOrderUi.lockedSignature !== lockedSignature;
-  pickOrderUi.lockedSignature = lockedSignature;
+  const locks = [...d.ally, ...d.enemy].filter((p) => p.locked && p.championId).map((p) => `${p.cellId}:${p.championId}`).join();
   const rated = remaining.map((p) => {
     const playerId = p.isLocal ? S.me?.id : memberByPuuid(p.puuid)?.id;
     // A teammate's hover is shown, but does not move the order
     return { p, championId: !p.isLocal && p.hoverId ? p.hoverId : 0, risk: 0, matchup: 0, personal: 0, poolDepth: poolDepthOf(playerId, p.position) };
   });
-  const enemyPicks = d.enemy.filter((p) => p.locked && p.championId);
+  // A guessed enemy role stays open here: the plan weighs every lane a flex pick may take
+  const enemyPicks = d.enemy.filter((p) => p.locked && p.championId).map((p) => ({ championId: p.championId, position: p.roleGuessed ? '' : p.position }));
   const lockedAllies = d.ally.filter((p) => p.locked && p.championId).map((p) => ({ championId: p.championId, position: p.position }));
   const plan = Engine.planPickOrder({ model: S.model, remaining: rated, enemyPicks, sequence: d.pickSequence || [], lockedAllies });
-  const suggested = stabilizedPickOrder(d, rated, plan, lockedChanged);
+  const { suggested, waitMs } = shownOrder.update({ gameId: d.gameId, rated, plan, locks, now: Date.now() });
+  clearTimeout(orderTimer);
+  if (waitMs !== null) {
+    orderTimer = setTimeout(() => {
+      if (S?.draft?.gameId !== d.gameId) return;
+      if (screen === 'main') renderMain();
+      autoSwapPickOrder();
+    }, waitMs + 20);
+  }
   const trades = Engine.pickOrderTrades(rated, suggested, d.allyPickGroups || []);
-  return { suggested, trades };
+  return { rated, plan, locks, suggested, trades, settled: waitMs === null };
 }
 
 const playerNameOf = (p) => (p.isLocal ? S.me?.nickname : memberByPuuid(p.puuid)?.nickname) || ROLE_NAME[p.position];
@@ -816,68 +781,28 @@ function pickOrderHtml(d) {
 
 // ---------- Pick order swaps ----------
 // With the auto swap option on, Itachio asks the teammate the suggested order trades with
-// for a pick order swap, and accepts a swap a teammate asks for when its own suggested
-// order wants that same trade. Two players with the option swap on their own; a teammate
-// without Itachio gets an ordinary request in the client. A request goes once per pick
-// order, so a declined one is not repeated, and a swap the plan does not want is left to
-// the player.
-const SWAP_DELAY_MS = { earlier: 1200, later: 3500 }; // the earlier picker asks first, so two Itachios rarely ask each other at once
+// for a pick order swap, and accepts a swap that suits the plan (pickorder.js decides when).
+// Two players with the option swap on their own; a teammate without Itachio gets an ordinary
+// request in the client. A swap the plan does not want is left to the player.
 let appSettings = {};
-const swapUi = { gameId: null, asked: new Set(), answered: new Set(), timer: null, waitKey: null, readyKey: null };
-
-function resetSwapTimer() {
-  clearTimeout(swapUi.timer);
-  Object.assign(swapUi, { timer: null, waitKey: null, readyKey: null });
-}
 
 function autoSwapPickOrder() {
-  const d = S?.draft;
-  if (swapUi.gameId !== (d?.gameId ?? null)) {
-    resetSwapTimer();
-    Object.assign(swapUi, { gameId: d?.gameId ?? null, asked: new Set(), answered: new Set() });
-  }
+  clearTimeout(swapTimer);
+  const d = withRoles(S?.draft);
   const swaps = d?.pickOrderSwaps || [];
-  if (!appSettings.autoSwap || !d?.gameId || !swaps.length) return resetSwapTimer();
-  const trade = pickOrderState(d)?.trades.find(([a, b]) => a.isLocal || b.isLocal);
-  const partner = trade ? (trade[0].isLocal ? trade[1] : trade[0]) : null;
-  const order = (d.allyPickOrder || []).join(',');
-
-  const incoming = swaps.find((s) => s.state === 'RECEIVED');
-  if (incoming) {
-    resetSwapTimer();
-    const key = `${incoming.id}|${order}`;
-    if (partner?.cellId === incoming.cellId && !swapUi.answered.has(key)) {
-      swapUi.answered.add(key);
-      sendSwap(incoming.id, 'accept', `Pick order swapped with ${playerNameOf(partner)}`);
-    }
-    return;
-  }
-
-  const target = partner && swaps.find((s) => s.cellId === partner.cellId && s.state === 'AVAILABLE');
-  const key = target ? `${partner.cellId}|${order}` : null;
-  // Only a settled order is acted on, and only one swap at a time
-  if (!key || pickOrderUi.pending || swapUi.asked.has(key) || swaps.some((s) => s.state === 'SENT')) return resetSwapTimer();
-  if (swapUi.readyKey === key) {
-    resetSwapTimer();
-    swapUi.asked.add(key);
-    return sendSwap(target.id, 'request', `Pick order swap asked of ${playerNameOf(partner)}`);
-  }
-  if (swapUi.waitKey === key) return;
-  resetSwapTimer();
-  const cells = d.allyPickOrder || [];
-  const earlier = cells.indexOf(d.localCellId) < cells.indexOf(partner.cellId);
-  swapUi.waitKey = key;
-  swapUi.timer = setTimeout(() => {
-    swapUi.timer = null;
-    swapUi.waitKey = null;
-    swapUi.readyKey = key;
-    autoSwapPickOrder(); // asks only if the same swap is still wanted and possible
-  }, earlier ? SWAP_DELAY_MS.earlier : SWAP_DELAY_MS.later);
+  if (!appSettings.autoSwap || !d?.gameId || !swaps.length) return;
+  const state = pickOrderState(d);
+  if (!state) return;
+  const { send, waitMs } = swapper.next({ ...state, gameId: d.gameId, swaps, local: d.localCellId, now: Date.now() });
+  if (waitMs !== null) swapTimer = setTimeout(autoSwapPickOrder, waitMs + 20);
+  if (!send) return;
+  const partner = playerNameOf(d.ally.find((p) => p.cellId === send.cellId));
+  sendSwap(send.id, send.action, { request: `Pick order swap asked of ${partner}`, accept: `Pick order swapped with ${partner}` }[send.action]);
 }
 
 async function sendSwap(id, action, done) {
   const res = await api.pickOrderSwap(id, action);
-  if (res?.ok) toast(done);
+  if (res?.ok) done && toast(done);
   else toast(`Pick order swap: ${res?.error || 'failed'}`, 'error');
 }
 
