@@ -24,6 +24,7 @@ Pick better in champ select. Itachio watches your League of Legends draft live a
 2. When champ select starts, **Draft Assistant** shows both teams and your picks in tiers.
 3. While your ban is open, **Bans** shows the 10 champions most worth banning, scored 0 to 100. Click one to hover it as your ban in the client.
 4. Click a champion in the pick list to hover it in the client. You still lock in from the client.
+   From your team's second pick on, a round mark on the top right of a champion says it fits the comp your team is heading for (point at it for the name). It is only a label: it changes no score and no order.
 5. Every champion on the board has a live score. It changes as new picks come in; an arrow next to a locked pick shows the score it had when it was locked.
 6. Each team's average score is shown at the top of its side.
 7. **Pick Order** suggests who on your team should pick next, and which pick trades are worth making. Every role aims for the counter pick, Top and Mid most of all: as soon as an enemy lane is shown, the teammate facing it picks next, and while nothing is shown Support and Bot pick blind first, then Jungle; Top and Mid wait until last. A pick marked **Countered** loses points even for a player who is good on it.

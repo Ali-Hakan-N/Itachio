@@ -25,6 +25,11 @@ test('the comp profile follows the picks', () => {
   assert.deepEqual(types('Ornn', 'Sejuani', 'Orianna', 'Jinx', 'Leona'), ['Front-to-Back']);
   assert.deepEqual(types('Ornn', 'Sejuani', 'Azir', 'Aphelios', 'Lulu'), ['Protect the Carry', 'Front-to-Back'], 'a mixed team is named after both plans');
   assert.deepEqual(types('Fiora', 'JarvanIV', 'TwistedFate', 'Ezreal', 'Braum'), []);
+  const fits = (names, one) => T.compFit(pick(...names), pick(one)[0])?.name ?? null;
+  const tanks = ['Ornn', 'Sejuani'];
+  assert.deepEqual(['Leona', 'Jinx', 'Orianna', 'Zed', 'Xerath'].map((n) => fits(tanks, n)), ['Front-to-Back', 'Front-to-Back', 'Front-to-Back', null, null]);
+  assert.equal(fits(['Jayce', 'Nidalee', 'Zoe'], 'Ezreal'), 'Poke');
+  assert.equal(fits(['Ornn'], 'Leona'), null, 'one pick is not a direction yet');
   const poke = T.compProfile(pick('Jayce', 'Xerath', 'Caitlyn'));
   assert.equal(poke.plan, 'pk');
   assert.equal(poke.needs.find((x) => x.key === 'pk').state === 'missing', false);

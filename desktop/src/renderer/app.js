@@ -589,6 +589,8 @@ const personalOf = (playerId, d) => Engine.personalFor(
 );
 const tierOf = (s) => (s >= 80 ? 'S' : s >= 67 ? 'A' : s >= 55 ? 'B' : s >= 40 ? 'C' : 'D');
 
+// The comp type a champion shares with our picks so far, on the corner of its picture
+const fitBadge = (fit) => (fit ? `<span class="tfit" role="img" aria-label="${esc(fit.name)}">${icon(fit.key)}</span>` : '');
 function recRow(r, i, { canHover, hoverId, rank }) {
   const tier = tierOf(r.score);
   const hovering = r.championId === hoverId;
@@ -596,7 +598,7 @@ function recRow(r, i, { canHover, hoverId, rank }) {
     <button type="button" class="rec ${hovering ? 'hovering' : ''} ${r.unsure ? 'unsure' : ''}" data-hover="${r.championId}" title="${esc(champName(r.championId))}"
       ${canHover ? '' : 'disabled'}>
       <span class="rank">${rank ?? i + 1}</span>
-      ${champImg(r.championId)}
+      <span class="rec-champ">${champImg(r.championId)}${fitBadge(r.fit)}</span>
       <span class="info"><span class="name">${esc(champName(r.championId))}</span></span>
       <span class="score"><b class="sc sc-${tier}">${r.score}</b><i class="bar-${tier}" data-w="${r.score}"></i></span>
     </button>`;
@@ -612,8 +614,8 @@ function tierGrid(recs, { canHover, hoverId }) {
       <div class="tier-tiles">${g.rows.map((r) => {
         const why = tileWhy(r);
         return `
-        <button type="button" class="tile ${r.championId === hoverId ? 'hovering' : ''} ${r.unsure ? 'unsure' : ''}" data-hover="${r.championId}" ${canHover ? '' : 'disabled'} title="${esc(`${champName(r.championId)} · ${r.score}${why.tip ? `\n${why.tip}` : ''}`)}">
-          ${champImg(r.championId)}${why.badge}
+        <button type="button" class="tile ${r.championId === hoverId ? 'hovering' : ''} ${r.unsure ? 'unsure' : ''}" data-hover="${r.championId}" ${canHover ? '' : 'disabled'} title="${esc(`${champName(r.championId)} · ${r.score}${r.fit ? `\n${r.fit.name}` : ''}${why.tip ? `\n${why.tip}` : ''}`)}">
+          ${champImg(r.championId)}${why.badge}${fitBadge(r.fit)}
           <b class="tscore sc-${tierOf(r.score)}">${r.score}</b>
         </button>`;
       }).join('')}</div>
@@ -1184,6 +1186,10 @@ function renderDraft() {
         limit: 80,
         personal: personalOf(S.me?.id, d),
       });
+  // Only shown: the comp our picks are heading for changes neither a score nor the order
+  const ours = d.ally.filter((p) => p !== local && shownChamp(p)).map((p) => ({ id: shownChamp(p), tag: classOf(shownChamp(p)) }));
+  const fitOf = (id) => Traits.compFit(ours, { id, tag: classOf(id) });
+  for (const r of recs) r.fit = fitOf(r.championId);
 
   // Our ban is still open: what to ban, against our picks and intents and their locks
   const bans = d.myBanActionId
@@ -1215,7 +1221,7 @@ function renderDraft() {
       lookAhead: true, unavailable: blocked, personal: personalOf(S.me?.id, d),
     });
     if (ev) {
-      const row = { ...ev, inPool: myPool().some((p) => p.champion_id === local.hoverId) };
+      const row = { ...ev, fit: fitOf(local.hoverId), inPool: myPool().some((p) => p.champion_id === local.hoverId) };
       hoverRow = `<div class="recs pinned gap">${recRow(row, 0, { canHover: false, hoverId: local.hoverId, rank: '•' })}</div>`;
     }
   }

@@ -343,10 +343,9 @@ Orianna MonkeyKing 3
     const curated = CURATED.get(a < b ? `${a}:${b}` : `${b}:${a}`) || 0;
     const x = traitsOf(a, tagA);
     const y = traitsOf(b, tagB);
-    const carry = (p) => p.sc >= 3 && p.fr <= 1 && p.pe < 2;
     let derived = 0;
     if ((x.en >= 3 && y.ac >= 2) || (y.en >= 3 && x.ac >= 2)) derived += 0.08;
-    if ((x.pe >= 3 && carry(y)) || (y.pe >= 3 && carry(x))) derived += 0.1;
+    if ((x.pe >= 3 && isCarry(y)) || (y.pe >= 3 && isCarry(x))) derived += 0.1;
     if (x.pk >= 2 && y.pk >= 2) derived += 0.05;
     if (x.pi >= 2 && y.pi >= 2) derived += 0.04;
     return curated * CURATED_SD + Math.min(0.15, derived);
@@ -495,7 +494,33 @@ Orianna MonkeyKing 3
     return trust * (PLAN_SD * alignment + FILL_SD * (weight ? filled / weight : 0));
   }
 
-  const api = { traitsOf, useLearnedTraits, pairBonus, teamFit, planSupport, compProfile, KEYS, BY_ID, BY_NAME };
+  const isCarry = (c) => c.sc >= 3 && c.fr <= 1 && c.pe < 2; // scales, and fights from behind the others
+  // What a champion must bring to belong to a plan. A fight front to back needs
+  // both ends of it, and the area damage that follows the engage
+  const BELONGS = {
+    en: (c) => c.en >= 2 || c.fr >= 3 || c.ac >= 3 || isCarry(c),
+    pe: (c) => c.pe >= 2 || isCarry(c),
+    pk: (c) => c.pk >= 2,
+    pi: (c) => c.pi >= 2,
+    sp: (c) => c.sp >= 2,
+  };
+
+  /**
+   * The comp type a candidate shares with the picks so far, { key, name }, or null: only from
+   * two picks on, and only for the plans they really lean to (at most two, the stronger first).
+   * Shown next to a recommendation; no score knows about it.
+   */
+  function compFit(allies, candidate) {
+    const list = allies.filter((m) => m && m.id);
+    if (list.length < 2 || !candidate?.id) return null;
+    const { info } = teamFit(list);
+    const c = traitsOf(candidate.id, candidate.tag);
+    const key = ARCH.map((k, i) => [k, info.share[i]]).filter(([, share]) => share >= LEAN_FLOOR)
+      .sort((a, b) => b[1] - a[1]).map(([k]) => k).find((k) => BELONGS[k](c));
+    return key ? { key, name: PLAN_NAME[key] } : null;
+  }
+
+  const api = { traitsOf, useLearnedTraits, pairBonus, teamFit, planSupport, compProfile, compFit, KEYS, BY_ID, BY_NAME };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.Traits = api;
 })(typeof window !== 'undefined' ? window : globalThis);
