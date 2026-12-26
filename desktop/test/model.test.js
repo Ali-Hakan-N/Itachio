@@ -657,6 +657,26 @@ test('jungle focus: shares add up, lean to champions whose lead decides and away
   assert.equal(focus([1, 2, 3, 4, 5], [6, 7, 8, 9, 10], null), null);
 });
 
+test('jungle focus: an enemy who dies often is worth more help, one who rarely dies less', () => {
+  const five = (ids) => ids.map((championId, i) => ({ championId, position: ['top', 'jungle', 'middle', 'bottom', 'utility'][i] }));
+  const leads = { roles: [0.15, 0.18, 0.18, 0.2, 0.12], champ: {} };
+  const enemies = five([16, 17, 18, 19, 20]);
+  const focus = (scout) => Object.fromEntries(Engine.jungleFocus({ model, leads, allies: five([11, 12, 13, 14, 15]), enemies, scout }).lanes.map((l) => [l.lane, l]));
+  const player = (deaths, games = 20, points = 90000) => ({ deaths, games, points });
+  const plain = focus(null);
+  const f = focus({ 16: player(10), 18: player(4) });
+  assert.ok(f.top.share > plain.top.share && f.middle.share < plain.middle.share);
+  assert.deepEqual(f.top.notes[0], { kind: 'dies', championId: 16 });
+  assert.deepEqual(f.middle.notes[0], { kind: 'safe', championId: 18 });
+  // A usual player, few games or no answer from the client change nothing
+  assert.deepEqual(focus({ 16: player(6.9), 18: player(12, 5), 19: { games: 0, deaths: null, points: null } }), plain);
+  // However often they die, one lane never takes everything
+  assert.ok(focus({ 16: player(40) }).top.share < 1.4 * plain.top.share);
+  const told = Engine.scoutEnemies({ model, enemies, scout: { 16: player(10), 17: player(6.8), 20: player(7, 20, 900) } });
+  assert.deepEqual(told.map((p) => [p.role, p.championId, p.kinds]), [['top', 16, ['dies']], ['utility', 20, ['new']]]);
+  assert.deepEqual(Engine.scoutEnemies({ model, enemies, scout: null }), []);
+});
+
 test('pick order: a narrow pool picks blind first, a deep pool keeps the counter pick', () => {
   assert.equal(Engine.poolDepth([{ games: 20, delta: 0.1, mastery: 0 }, { games: 5, delta: -0.1, mastery: 0.8 }, { games: 20, delta: -0.1, mastery: 0 }]), 1.5);
   const pick = (cellId, position, poolDepth) => ({ p: { cellId, position }, championId: 0, risk: 0, matchup: 0, personal: 0, poolDepth });

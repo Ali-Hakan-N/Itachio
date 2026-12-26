@@ -170,7 +170,7 @@ class LcuConnector extends EventEmitter {
   }
 
   // REST request. Returns null on 404 and similar.
-  request(method, urlPath, body) {
+  request(method, urlPath, body, timeout = 8000) {
     const creds = this.creds;
     if (!creds) return Promise.reject(new Error('LCU not connected'));
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
@@ -187,7 +187,7 @@ class LcuConnector extends EventEmitter {
             Accept: 'application/json',
             ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
           },
-          timeout: 8000,
+          timeout,
         },
         (res) => {
           const chunks = [];
@@ -219,8 +219,8 @@ class LcuConnector extends EventEmitter {
     });
   }
 
-  get(urlPath) {
-    return this.request('GET', urlPath);
+  get(urlPath, timeout) {
+    return this.request('GET', urlPath, undefined, timeout);
   }
 }
 

@@ -47,3 +47,12 @@ test('reasons: champions are named after what they bring', () => {
   assert.equal(reasonText([], nameOf), '');
   assert.match(focusText({ kind: 'carry', championId: 5 }, nameOf), /^C5 /);
 });
+
+test('match text: enemy players are told only when there is something to say', () => {
+  const text = (players) => matchText({ plan: base, players, nameOf }).find((t) => t.title === 'Enemy players')?.text;
+  assert.equal(text([]), undefined);
+  assert.equal(
+    text([{ role: 'top', championId: 1, kinds: ['dies', 'new'], deaths: 9.14 }, { role: 'middle', championId: 2, kinds: ['safe'], deaths: 4 }]),
+    'Die often, look for kills: C1 (Top, 9.1). New to their champion, test them early: C1 (Top). Rarely die, do not force it: C2 (Mid, 4.0).',
+  );
+});

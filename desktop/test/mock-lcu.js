@@ -102,6 +102,19 @@ const EOG_BLOCK = {
   ],
 };
 
+// Once the game has started the client lists both teams, and gives any player's last games
+const GAMEFLOW = {
+  gameData: {
+    queue: { id: 440 },
+    teamOne: SCRIPT.filter(([c, t]) => c < 5 && t === 'pick').map(([c, , championId]) => ({ championId, puuid: c === 2 ? LOCAL_PUUID : `mock-puuid-${c}` })),
+    teamTwo: SCRIPT.filter(([c, t]) => c >= 5 && t === 'pick').map(([c, , championId]) => ({ championId, puuid: `mock-puuid-${c}` })),
+  },
+};
+// The red player in cell 5 dies a lot, the others now and then
+const historyOf = (cell) => ({
+  games: { games: Array.from({ length: 20 }, () => ({ mapId: 11, gameMode: 'CLASSIC', queueId: 440, gameDuration: 1800, participants: [{ stats: { deaths: cell === 5 ? 11 : 7 } }] })) },
+});
+
 async function startMockLcu({ stepMs = 1500, port = 0, loop = false, quiet = false } = {}) {
   const pems = await selfsigned.generate([{ name: 'commonName', value: '127.0.0.1' }], { days: 30, keySize: 2048 });
   const password = 'mock-password';
@@ -154,11 +167,15 @@ async function startMockLcu({ stepMs = 1500, port = 0, loop = false, quiet = fal
     };
     const actionMatch = req.method === 'PATCH' && /^\/lol-champ-select\/v1\/session\/actions\/(\d+)$/.exec(req.url);
     if (actionMatch) return patchAction(req, res, Number(actionMatch[1]));
+    const player = /^\/lol-(match-history|champion-mastery)\/v1\/.*mock-puuid-(\d)\//.exec(req.url);
+    if (player) return sendJson(player[1] === 'match-history' ? historyOf(Number(player[2])) : [{ championId: 64, championPoints: 90000 }]);
     switch (req.url) {
       case '/lol-summoner/v1/current-summoner':
         return sendJson({ puuid: LOCAL_PUUID, gameName: 'Deneme', tagLine: 'TR1', displayName: 'Deneme' });
       case '/lol-gameflow/v1/gameflow-phase':
         return sendJson(state.phase);
+      case '/lol-gameflow/v1/session':
+        return sendJson(['GameStart', 'InProgress'].includes(state.phase) ? GAMEFLOW : { gameData: { queue: { id: 440 }, teamOne: [], teamTwo: [] } });
       case '/lol-champ-select/v1/session':
         return state.inChampSelect ? sendJson(sessionNow()) : res.writeHead(404).end();
       case '/lol-champ-select/v1/pickable-champion-ids':

@@ -9,6 +9,7 @@ const { parseEndOfGame, parsePlayers } = require('./endofgame');
 globalThis.Recommend = globalThis.Recommend || require('../renderer/recommend');
 const { Engine } = require('../renderer/model');
 const { planItems } = require('./itemplan');
+const { enemiesOf, summarize, historyPath, masteryPath } = require('./scout');
 
 /**
  * What the team's games with one five say about the enemy champions: { championId: [games, our wins] }.
@@ -31,6 +32,9 @@ const PRE_GAME_PHASES = new Set(['None', 'Lobby', 'Matchmaking', 'ReadyCheck']);
 // The draft stays on screen while the game is played and goes when it is over
 const AFTER_GAME_PHASES = new Set(['WaitingForStats', 'PreEndOfGame', 'EndOfGame']);
 const SWAP_ACTIONS = new Set(['request', 'accept', 'decline', 'cancel']);
+const SCOUT_TRIES = 20; // the client lists the players a moment after the game starts
+const SCOUT_RETRY_MS = 3000;
+const SCOUT_TIMEOUT_MS = 20000; // the client can take several seconds per player
 const MODEL_CHECK_MS = 10 * 60 * 1000; // how often to look for a newer model
 
 /** The steps of a build published before slots: its path, else its core items and boots */
@@ -66,6 +70,7 @@ class AppCore extends EventEmitter {
       damage: null, // champions' magic share, to choose the build for the enemy team
       responses: null, // how the enemy team changes what is bought (itemplan.js)
       laneLeads: null, // what a won lane is worth per champion, for the jungle focus
+      scout: null, // { gameId, players: { championId: { games, deaths, points } } } of the enemy players, see scout.js
       gameData: null, // rune and summoner spell names and icons
       applied: null, // { gameId, championId, bucket, parts: { runes, items, spells } } what was sent to the client
       currentBuild: null, // buildFor() of the current draft, for the UI
@@ -256,6 +261,9 @@ class AppCore extends EventEmitter {
     this.#syncLobby(phase);
     const cur = this.current;
 
+    if (phase === 'GameStart' || phase === 'InProgress') {
+      this.#scout().catch((err) => this.log.error('[scout]', err.message));
+    }
     if ((phase === 'GameStart' || phase === 'InProgress') && cur && cur.status === 'live') {
       cur.status = 'played';
       this.lastGame = { ...cur };
@@ -287,6 +295,32 @@ class AppCore extends EventEmitter {
     }
   }
 
+  // The enemy players' last games, for the game plan: read once the game has started, one
+  // player after the other (the client times out on several at once), shown as they come in
+  async #scout() {
+    const gameId = this.state.draft?.gameId;
+    if (!gameId || this.scouting === gameId) return;
+    this.scouting = gameId;
+    const here = () => this.state.draft?.gameId === gameId;
+    let enemies = [];
+    for (let i = 0; i < SCOUT_TRIES && here(); i += 1) {
+      const session = await this.lcu.get('/lol-gameflow/v1/session').catch(() => null);
+      enemies = enemiesOf(session, this.state.lcu.summoner?.puuid);
+      if (enemies.length) break;
+      await new Promise((r) => setTimeout(r, SCOUT_RETRY_MS).unref?.());
+    }
+    const players = {};
+    for (const { puuid, championId } of enemies) {
+      if (!here()) return;
+      const ask = (path) => this.lcu.get(path, SCOUT_TIMEOUT_MS).catch(() => null);
+      const mastery = await ask(masteryPath(puuid));
+      const history = (await ask(historyPath(puuid))) || (await ask(historyPath(puuid)));
+      players[championId] = summarize(history, mastery, championId);
+      if (here()) this.#emit({ scout: { gameId, players: { ...players } } });
+    }
+    this.log.info?.('scout', `${enemies.length} enemy players, ${Object.values(players).filter((p) => p.games).length} with games`);
+  }
+
   // Bans lean on what this exact five struggled against: read their games together
   // once per line-up (all five on our side must be team members)
   async #loadTeamHistory(draft) {
@@ -314,6 +348,7 @@ class AppCore extends EventEmitter {
       this.#loadBuilds(this.state.patch);
       this.#loadTeamHistory(draft);
       if (this.state.lastGame) this.#emit({ lastGame: null });
+      if (this.state.scout) this.#emit({ scout: null });
       const mine = (raw.actions || []).flat().filter((a) => a.actorCellId === draft.localCellId);
       this.log.info?.('champ select', JSON.stringify({
         gameId: draft.gameId, localCellId: draft.localCellId, myPickActionId: draft.myPickActionId,

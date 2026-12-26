@@ -211,7 +211,7 @@ api.onState((partial) => {
   // Swaps follow the draft on any page, even with the window hidden
   if (('draft' in partial || 'model' in partial) && S.me) autoSwapPickOrder();
   if (screen !== 'main') return;
-  if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'laneLeads', 'lastGame'].some((k) => k in partial)) renderMain();
+  if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'laneLeads', 'scout', 'lastGame'].some((k) => k in partial)) renderMain();
   if (tab === 'team' && ('members' in partial || 'pools' in partial || 'team' in partial || 'me' in partial)) renderMain();
   if (tab === 'champions' && ('playerStats' in partial || 'members' in partial || 'model' in partial)) renderMain();
 });
@@ -893,8 +893,8 @@ const PLAN_PARTS = [
 ];
 
 // Where the jungler should spend time (Engine.jungleFocus), most important lane first
-function jungleFocusHtml(allies, enemies) {
-  const focus = Engine.jungleFocus({ model: S.model, leads: S.laneLeads, allies, enemies });
+function jungleFocusHtml(allies, enemies, scout) {
+  const focus = Engine.jungleFocus({ model: S.model, leads: S.laneLeads, allies, enemies, scout });
   if (!focus) return '';
   const pct = (v) => Math.round(v * 100);
   const [first] = focus.lanes;
@@ -932,13 +932,15 @@ function gamePlanHtml(d) {
   )).join('');
   const chance = Math.round(plan.winChance * 100);
   const comp = (list) => Traits.compProfile(list.map((p) => ({ id: p.championId, tag: classOf(p.championId) })));
-  const text = PlanText.matchText({ plan, ours: comp(allies), theirs: comp(enemies), nameOf: champName });
+  const scout = S.scout?.gameId === d.gameId ? S.scout.players : null;
+  const players = Engine.scoutEnemies({ model: S.model, scout, enemies });
+  const text = PlanText.matchText({ plan, ours: comp(allies), theirs: comp(enemies), players, nameOf: champName });
   return `
     <div class="game-plan">
       <h3 class="sub head-row"><span>Game Plan</span><span class="hint" title="Draft win chance"><b class="${pctClass(chance - 50, E)}">${chance}%</b></span></h3>
       <div class="plan-grid">
         <dl class="plan-text">${text.map((t) => `<div><dt>${esc(t.title)}</dt><dd>${esc(t.text)}</dd></div>`).join('')}</dl>
-        ${jungleFocusHtml(allies, enemies)}
+        ${jungleFocusHtml(allies, enemies, scout)}
         <div class="plan-block"><h4>What the draft gives you</h4>${PLAN_PARTS.map(([k, name, label, title]) => iconRow(name, label, title, plan.parts[k])).join('')}</div>
         <div class="plan-block"><h4>When you are strong</h4>
           ${iconRow('sun', 'Early game', 'Lanes and first objectives, first 15 minutes', plan.early)}

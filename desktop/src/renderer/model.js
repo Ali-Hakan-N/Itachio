@@ -1227,6 +1227,48 @@
   const FOCUS_MIN = 0.2; // a lane keeps at least this share of its usual value
   const LEAD_NOTE = 0.004; // win chance a champion's lead must add beyond its role's, to be named
   const LANE_OPEN = 0.05; // a lane won in 50% ± this of the games can go either way
+  // Enemy players (main/scout.js). Over 5,119 games of 12 players, how often one died in the
+  // last 20 games carried over to the next one by two thirds; on a new champion the lane went
+  // slightly worse. The win rate of the last games said nothing about the next: not used.
+  const SCOUT_DEATHS = [6.9, 6.8, 6.6, 7.4, 7.5]; // usual deaths per 30 minutes, by role
+  const SCOUT_PRIOR = 10; // games at which half of a player's difference counts (two thirds at 20)
+  const SCOUT_MIN_GAMES = 8;
+  const SCOUT_CALL = 1.2; // deaths per 30 minutes from the usual, from which it is told
+  const SCOUT_RANGE = [-0.25, 0.4]; // how far it may move what helping against that player is worth
+  const SCOUT_NEW_POINTS = 5000; // mastery points: about the first five games on a champion
+  const SCOUT_NEW_ODDS = 0.12; // log-odds of the lane lost on a new champion
+
+  /**
+   * What an enemy player's last games say in role r: { worth, odds, kinds, deaths, games }.
+   * worth: factor on helping against them (they die more, or less, often than usual); odds:
+   * what their lane loses; kinds: 'dies', 'safe' and 'new', the ones worth telling.
+   */
+  function scoutRead(player, r) {
+    const out = { worth: 1, odds: 0, kinds: [], deaths: player?.deaths ?? null, games: player?.games || 0 };
+    if (!player) return out;
+    if (out.games >= SCOUT_MIN_GAMES && out.deaths !== null) {
+      const more = out.deaths - SCOUT_DEATHS[r];
+      const kept = more * (out.games / (out.games + SCOUT_PRIOR));
+      out.worth = 1 + Math.max(SCOUT_RANGE[0], Math.min(SCOUT_RANGE[1], kept / SCOUT_DEATHS[r]));
+      if (Math.abs(more) >= SCOUT_CALL) out.kinds.push(more > 0 ? 'dies' : 'safe');
+    }
+    if (player.points !== null && player.points !== undefined && player.points < SCOUT_NEW_POINTS) {
+      out.odds = SCOUT_NEW_ODDS;
+      out.kinds.push('new');
+    }
+    return out;
+  }
+
+  /** The enemy players worth a word: [{ role, championId, kinds, deaths, games }], in role order */
+  function scoutEnemies({ model, scout, enemies }) {
+    if (!scout) return [];
+    const ix = index(model);
+    return enemies.map(asPick).map((p) => {
+      const r = roleIndex(ix, p.championId, p.position);
+      return r === null ? null : { r, championId: p.championId, ...scoutRead(scout[p.championId], r) };
+    }).filter((p) => p?.kinds.length).sort((a, b) => a.r - b.r)
+      .map(({ r, championId, kinds, deaths, games }) => ({ role: ROLES[r], championId, kinds, deaths, games }));
+  }
 
   /**
    * Where our jungler should spend time: { jungler, lanes: [{ lane, share, usual, trend, chance, notes }] },
@@ -1234,11 +1276,12 @@
    * win chance for the champions in it, ours and theirs (leads: collector/src/model/lanes.js),
    * times how open it is: a lane that is won or lost anyway moves less. usual: the share with
    * average champions; trend: 'more' or 'less' than that. notes: [{ kind, championId }] the
-   * reasons, strongest first (carry, deny, open, losing, winning). How well the jungler and a
+   * reasons, strongest first (carry, deny, open, losing, winning; dies, safe, new from scout,
+   * the enemy players' last games by champion, once the game has started). How well the jungler and a
    * laner fit is left out: in held-out matches it did not tell which lane decides the game.
    * Returns null without the data or a jungler.
    */
-  function jungleFocus({ model, leads, allies, enemies }) {
+  function jungleFocus({ model, leads, allies, enemies, scout = null }) {
     if (!leads?.roles || !leads?.champ) return null;
     const ix = index(model);
     const byRole = (list) => {
@@ -1262,12 +1305,14 @@
       for (const r of roles) {
         const [ourLead, ourRate] = of(us[r], r);
         const [theirLead, theirRate] = of(them[r], r);
-        const p = 1 / (1 + Math.exp(odds(theirRate) - odds(ourRate)));
+        const player = scoutRead(scout?.[them[r]], r);
+        const p = 1 / (1 + Math.exp(odds(theirRate) - odds(ourRate) - player.odds));
         chance += p / roles.length;
-        value += (leads.roles[r] + ourLead + theirLead) * 4 * p * (1 - p);
+        value += (leads.roles[r] + ourLead + theirLead) * 4 * p * (1 - p) * player.worth;
         usual += leads.roles[r];
         if (ourLead >= LEAD_NOTE) notes.push({ kind: 'carry', championId: us[r], weight: ourLead });
         if (theirLead >= LEAD_NOTE) notes.push({ kind: 'deny', championId: them[r], weight: theirLead });
+        for (const kind of player.kinds) notes.push({ kind, championId: them[r], weight: leads.roles[r] * (kind === 'new' ? player.odds / 4 : Math.abs(player.worth - 1)) });
       }
       if (roles.every((r) => us[r] && them[r])) {
         const kind = chance < 0.5 - LANE_OPEN ? 'losing' : chance > 0.5 + LANE_OPEN ? 'winning' : 'open';
@@ -1701,6 +1746,7 @@
     points: (model, delta) => (has(model) ? Math.round(toScore(index(model), delta) - 50) : 0),
     gamePlan: (args) => (has(args.model) ? gamePlan(args) : null),
     jungleFocus: (args) => (has(args.model) ? jungleFocus(args) : null),
+    scoutEnemies: (args) => (has(args.model) ? scoutEnemies(args) : []),
     lineupRoles,
     personalFor,
   };

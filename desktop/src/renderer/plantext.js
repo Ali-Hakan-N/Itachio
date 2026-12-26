@@ -28,9 +28,9 @@
 
   /**
    * The match in a few lines: [{ title, text }]. plan: Engine.gamePlan; ours and theirs:
-   * Traits.compProfile of the two teams.
+   * Traits.compProfile of the two teams; players: Engine.scoutEnemies, once the game has started.
    */
-  function matchText({ plan, ours, theirs, nameOf }) {
+  function matchText({ plan, ours, theirs, players = [], nameOf }) {
     const E = plan.edge;
     const out = [];
     const chance = Math.round(plan.winChance * 100);
@@ -67,6 +67,14 @@
       ahead.length || behind.length ? '' : 'No lane is clearly won or lost by the draft.',
     ].filter(Boolean).join(' ') });
 
+    const who = (kind) => list(players.filter((p) => p.kinds.includes(kind)).map((p) => `${nameOf(p.championId)} (${LANE_NAME[p.role]}${kind === 'new' ? '' : `, ${p.deaths.toFixed(1)}`})`));
+    const enemyPlayers = [
+      who('dies') && `Die often, look for kills: ${who('dies')}.`,
+      who('new') && `New to their champion, test them early: ${who('new')}.`,
+      who('safe') && `Rarely die, do not force it: ${who('safe')}.`,
+    ].filter(Boolean).join(' ');
+    if (enemyPlayers) out.push({ title: 'Enemy players', text: enemyPlayers });
+
     if (Math.abs(plan.objectives) >= E) {
       out.push({ title: 'Objectives', text: plan.objectives > 0 ? 'Your team is better at the first objectives: contest every one.' : 'They are better at the first objectives: trade for something else on the map when you arrive late.' });
     }
@@ -91,6 +99,9 @@
       open: 'an even lane that help can tip',
       losing: 'usually a lost lane, help pays off less',
       winning: 'usually wins without help',
+      dies: `${name} dies often, good to gank`,
+      safe: `${name} rarely dies, hard to gank`,
+      new: `the enemy ${name} is new to the champion`,
     }[note.kind] || '';
   }
 

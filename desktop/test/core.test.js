@@ -60,7 +60,9 @@ test('the mock LCU scenario is recorded from start to finish', async () => {
   const seenPhases = [];
   let maxCompleted = 0;
   let pickable = null;
+  let scout = null;
   core.on('update', (p) => {
+    if (p.scout) scout = p.scout;
     if (p.lcu) seenPhases.push(p.lcu.phase);
     if (p.draft) maxCompleted = Math.max(maxCompleted, p.draft.completed.length);
     if (p.pickable) pickable = p.pickable;
@@ -78,6 +80,11 @@ test('the mock LCU scenario is recorded from start to finish', async () => {
   assert.equal(maxCompleted, 20);
   assert.deepEqual(pickable, PICKABLE);
   assert.ok(seenPhases.includes('ChampSelect') && seenPhases.includes('InProgress') && seenPhases.includes('EndOfGame'));
+
+  // The enemy players' last games were read once the game started, and hold no identity
+  assert.equal(scout.gameId, mock.gameId);
+  assert.deepEqual(scout.players[64], { games: 20, deaths: 11, points: 90000 });
+  assert.deepEqual(Object.keys(scout.players).sort(), ['111', '222', '58', '61', '64']);
 
   // Account was linked
   assert.ok(data.calls.some((c) => c[0] === 'link' && c[1] === 'mock-puuid-local' && c[2] === 'Deneme#TR1'));
