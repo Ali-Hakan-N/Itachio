@@ -756,17 +756,15 @@ input:focus, select:focus { border-color: var(--cue); outline: none; }
 
 /* ---------- Loading ---------- */
 .splash { min-height: 70vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
-.splash-seal { position: relative; width: 110px; height: 110px; display: grid; place-items: center; }
+.splash-seal { display: grid; place-items: center; margin-bottom: 16px; }
 .splash-seal img { width: 54px; height: 54px; border-radius: 10px; box-shadow: 0 0 0 4px rgba(200, 50, 43, 0.2), 0 0 34px rgba(200, 50, 43, 0.55); animation: seal-breathe 2.4s ease-in-out infinite; }
-.splash-ring { position: absolute; inset: 0; width: 100%; height: 100%; color: #e8524a; fill: currentColor; animation: tomoe-spin 7s linear infinite; }
-.splash-ring .ring-line { fill: none; stroke: currentColor; stroke-width: 0.35; opacity: 0.5; }
 .splash-word { font-family: var(--brand); font-size: 30px; font-weight: 400; letter-spacing: 0.3em; padding-left: 0.3em; color: var(--ink); }
 .splash-line { margin: 0; color: var(--muted); font-size: 13px; letter-spacing: 0.04em; }
 .splash-bar { width: 180px; height: 2px; margin-top: 6px; overflow: hidden; background: rgba(255, 255, 255, 0.07); border-radius: 2px; }
 .splash-bar i { display: block; width: 40%; height: 100%; background: linear-gradient(90deg, transparent, #e8524a, transparent); animation: splash-slide 1.5s ease-in-out infinite; }
 @keyframes seal-breathe { 50% { box-shadow: 0 0 0 6px rgba(200, 50, 43, 0.12), 0 0 46px rgba(200, 50, 43, 0.75); } }
 @keyframes splash-slide { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
-@media (prefers-reduced-motion: reduce) { .splash-ring, .splash-seal img, .splash-bar i, .option:hover .option-mark { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .splash-seal img, .splash-bar i, .option:hover .option-mark { animation: none; } }
 
 /* ---------- Champions ---------- */
 .source-note { margin: 0; }

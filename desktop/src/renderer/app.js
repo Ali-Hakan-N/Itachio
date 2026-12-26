@@ -348,10 +348,6 @@ document.getElementById('menutoggle').onclick = () => setMenu(document.body.clas
 const splashHtml = (text) => `
   <div class="splash">
     <div class="splash-seal">
-      <svg class="splash-ring" viewBox="-12 -12 24 24" aria-hidden="true">
-        <circle r="11" class="ring-line"/>
-        <use href="#tomoe"/><use href="#tomoe" transform="rotate(120)"/><use href="#tomoe" transform="rotate(240)"/>
-      </svg>
       <img src="logo.png" alt="">
     </div>
     <h1 class="splash-word">ITACHIO</h1>
