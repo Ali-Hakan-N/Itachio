@@ -212,7 +212,7 @@ api.onState((partial) => {
   if (('draft' in partial || 'model' in partial) && S.me) autoSwapPickOrder();
   if (screen !== 'main') return;
   if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'laneLeads', 'scout', 'lastGame'].some((k) => k in partial)) renderMain();
-  if (tab === 'players' && ('scout' in partial || 'model' in partial)) renderMain();
+  if (tab === 'players' && ['scout', 'model', 'lcu', 'draft'].some((k) => k in partial) && ('scout' in partial || 'model' in partial || !S.scout)) renderMain();
   if (tab === 'team' && ('members' in partial || 'pools' in partial || 'team' in partial || 'me' in partial)) renderMain();
   if (tab === 'champions' && ('playerStats' in partial || 'members' in partial || 'model' in partial)) renderMain();
 });
@@ -1022,7 +1022,12 @@ function playerCard(p, kinds, mine) {
 function renderPlayers() {
   const players = Object.entries(S.scout?.players || {}).map(([id, p]) => ({ championId: Number(id), ...p }));
   if (!players.length) {
-    $view.innerHTML = '<div class="empty-state"><h2>No Players Yet</h2><p>They appear when the game starts.</p></div>';
+    const inGame = ['GameStart', 'InProgress'].includes(S.lcu?.phase);
+    const html = waitingHtml(!inGame ? 'Waiting for the Game' : S.draft?.gameId ? 'Loading Players' : 'No Players for This Game');
+    // Every hover in champ select comes through here: only a change is drawn, the animation goes on
+    if ($view.firstElementChild?.playersWaiting === html) return;
+    $view.innerHTML = html;
+    $view.firstElementChild.playersWaiting = html;
     return;
   }
   const me = (S.draft || S.lastGame?.draft)?.ally?.find((p) => p.isLocal)?.championId;
@@ -1104,6 +1109,22 @@ function compHtml(d) {
   if (!ours.length && !theirs.length) return '';
   return `<section class="comp" aria-label="Team compositions">${compCard('Ally comp', ours, true)}${compCard('Enemy comp', theirs, false)}</section>`;
 }
+// Nothing to show yet: the client's state under the crest, the same on every page that waits for a game
+function waitingHtml(title, extra = '') {
+  const connected = S.lcu?.connected;
+  return `
+    <div class="waiting ${connected ? 'on' : ''}">
+      <div class="orb" aria-hidden="true">
+        <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
+        <span class="sweep"></span>
+        <img class="orb-seal" src="logo.png" alt="">
+      </div>
+      <p class="kicker">${connected ? '接続' : '待機'}</p>
+      <h2 class="waiting-title">${connected ? title : 'League Client Not Detected'}</h2>
+      <div class="scan"><span class="scan-dot"></span>${connected ? esc(PHASE_TEXT[S.lcu?.phase] || 'Idle') : 'Searching for client'}</div>
+      ${extra}
+    </div>`;
+}
 function renderDraft() {
   clearInterval(timerHandle);
   const d = withRoles(S.draft);
@@ -1112,20 +1133,8 @@ function renderDraft() {
     return;
   }
   if (!d) {
-    const connected = S.lcu?.connected;
-    $view.innerHTML = `
-      <div class="waiting ${connected ? 'on' : ''}">
-        <div class="orb" aria-hidden="true">
-          <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
-          <span class="sweep"></span>
-          <img class="orb-seal" src="logo.png" alt="">
-        </div>
-        <p class="kicker">${connected ? '接続' : '待機'}</p>
-        <h2 class="waiting-title">${connected ? 'Waiting for Champ Select' : 'League Client Not Detected'}</h2>
-        <div class="scan"><span class="scan-dot"></span>${connected ? esc(PHASE_TEXT[S.lcu?.phase] || 'Idle') : 'Searching for client'}</div>
-        ${connected ? lineupRolesHtml() : ''}
-        ${S.stats?.meta?.length ? '' : '<p class="waiting-text small">No meta data. The collector has not run yet.</p>'}
-      </div>`;
+    $view.innerHTML = waitingHtml('Waiting for Champ Select', `${S.lcu?.connected ? lineupRolesHtml() : ''}
+      ${S.stats?.meta?.length ? '' : '<p class="waiting-text small">No meta data. The collector has not run yet.</p>'}`);
     return;
   }
 
