@@ -840,11 +840,75 @@ input:focus, select:focus { border-color: var(--cue); outline: none; }
 .jungle-focus h4 > span:last-child { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-weight: 400; }
 .jungle-focus h4 b { color: var(--gold); }
 .jungle-focus h4 .champ.s { width: 20px; height: 20px; }
-.jf-row { display: grid; grid-template-columns: 18px 34px 1fr 38px; align-items: center; gap: 4px 8px; padding: 3px 0; font-size: 12.5px; }
-.jf-bar { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.05); overflow: hidden; }
-.jf-bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--gold); }
-.jf-pct { text-align: right; }
+.jf-row { display: grid; grid-template-columns: 18px 34px 1fr 38px 104px; align-items: center; gap: 4px 8px; padding: 5px 0; font-size: 12.5px; }
+.jf-bar { position: relative; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); }
+.jf-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--faint); }
+.jf-row.up .jf-bar i { background: var(--cue); }
+.jf-row.down .jf-bar i { background: var(--red); }
+.jf-bar em { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); }
+.jf-pct { text-align: right; font-size: 14px; }
+.jf-change { display: flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.jf-change b { padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: var(--muted); background: rgba(255, 255, 255, 0.05); }
+.jf-row.up .jf-change b { color: var(--cue); background: var(--cue-dim); }
+.jf-row.down .jf-change b { color: var(--red); background: var(--red-dim); }
+.jf-change small { color: var(--muted); font-size: 11px; }
 .jf-why { grid-column: 2 / -1; color: var(--muted); font-size: 12px; line-height: 1.35; }
+.kw { font-weight: 700; }
+.kw.key { color: var(--gold); }
+.kw.up { color: var(--cue); }
+.kw.down { color: var(--red); }
+
+/* ---------- Enemy players ---------- */
+.enemies { display: flex; flex-direction: column; gap: 10px; max-width: 1180px; margin: 0 auto; }
+.en-card {
+  display: grid; grid-template-columns: 150px 190px 112px 112px minmax(210px, 1fr); align-items: center; gap: 8px 18px; padding: 14px 16px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-m);
+}
+.en-card.lane { border-color: rgba(216, 180, 106, 0.5); box-shadow: 0 0 0 1px var(--gold-dim) inset; }
+.en-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.en-who span:last-child, .en-stat, .en-rank { display: flex; flex-direction: column; min-width: 0; }
+.en-who b { font-size: 14px; }
+.en-who small { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+.en-who small svg { width: 13px; height: 13px; }
+.en-ranks { display: flex; flex-direction: column; gap: 6px; }
+.en-rank { display: grid; grid-template-columns: 58px 1fr; column-gap: 8px; font-size: 12px; }
+.en-rank small, .en-stat small { color: var(--muted); font-size: 11px; }
+.en-rank span { grid-column: 2; color: var(--muted); }
+.en-rank b { font-size: 12.5px; }
+.tier-iron, .tier-bronze { color: #b08d74; }
+.tier-silver { color: #b9c3cf; }
+.tier-gold { color: var(--gold); }
+.tier-platinum { color: #5cc6c0; }
+.tier-emerald { color: #3ecf8e; }
+.tier-diamond { color: #8fb4ff; }
+.tier-master { color: #c98bf0; }
+.tier-grandmaster { color: #ff7f7f; }
+.tier-challenger { color: #ffe2a1; }
+.en-stat { font-size: 12px; color: var(--muted); }
+.en-stat small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr { font-family: var(--display); font-size: 21px; line-height: 1.25; color: var(--ink); }
+.wr.up { color: var(--cue); }
+.wr.down { color: var(--red); }
+.en-more { display: flex; flex-direction: column; gap: 9px; }
+.en-form { display: flex; gap: 3px; }
+.en-form i { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; font-style: normal; font-size: 10.5px; font-weight: 700; }
+.en-form .w { color: var(--cue); background: var(--cue-dim); }
+.en-form .l { color: var(--red); background: var(--red-dim); }
+.en-top { display: flex; gap: 12px; }
+.en-top span { display: flex; align-items: center; gap: 5px; }
+.en-top small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.en-wait { grid-column: 3 / -1; color: var(--muted); font-size: 12.5px; }
+.en-tags { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.en-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--muted); background: rgba(255, 255, 255, 0.05); }
+.en-tag svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; }
+.en-tag.up { color: var(--cue); background: var(--cue-dim); }
+.en-tag.down { color: var(--red); background: var(--red-dim); }
+@media (max-width: 1240px) {
+  .en-card { grid-template-columns: 136px 164px 92px 92px minmax(0, 1fr); gap: 8px 12px; }
+  .en-top { gap: 8px; }
+  .en-top span { flex-direction: column; align-items: flex-start; gap: 2px; }
+}
+
 .prow { display: grid; grid-template-columns: 116px 1fr 52px; align-items: center; gap: 8px; font-size: 12.5px; min-height: 24px; }
 .plabel { display: flex; align-items: center; gap: 7px; color: var(--muted); font-weight: 600; }
 .plabel svg { width: 15px; height: 15px; flex: none; }

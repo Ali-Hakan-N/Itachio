@@ -83,7 +83,14 @@ test('the mock LCU scenario is recorded from start to finish', async () => {
 
   // The enemy players' last games were read once the game started, and hold no identity
   assert.equal(scout.gameId, mock.gameId);
-  assert.deepEqual(scout.players[64], { games: 20, deaths: 11, points: 90000 });
+  assert.deepEqual(scout.players[64], {
+    games: 20, deaths: 11, points: 90000, loaded: true,
+    ranks: [{ queue: 'solo', tier: 'DIAMOND', division: 'II', lp: 40, wins: 90, losses: null }],
+    recent: { games: 31, wins: 15, k: 4, d: 11, a: 6 }, champion: { games: 15, wins: 15, k: 4, d: 11, a: 6 },
+    form: [false, true, false, true, false, true, false, true, false, true],
+    top: [{ championId: 1, games: 16, wins: 0 }, { championId: 64, games: 15, wins: 15 }],
+  });
+  assert.doesNotMatch(JSON.stringify(scout), /puuid/);
   assert.deepEqual(Object.keys(scout.players).sort(), ['111', '222', '58', '61', '64']);
 
   // Account was linked

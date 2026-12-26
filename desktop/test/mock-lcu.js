@@ -111,9 +111,13 @@ const GAMEFLOW = {
   },
 };
 // The red player in cell 5 dies a lot, the others now and then
-const historyOf = (cell) => ({
-  games: { games: Array.from({ length: 20 }, () => ({ mapId: 11, gameMode: 'CLASSIC', queueId: 440, gameDuration: 1800, participants: [{ stats: { deaths: cell === 5 ? 11 : 7 } }] })) },
+const historyOf = (cell, from, to) => ({
+  games: { games: Array.from({ length: Math.min(to, 30) - from + 1 }, (_, i) => ({ gameId: from + i, mapId: 11, gameMode: 'CLASSIC', queueId: 440, gameDuration: 1800, participants: [{ championId: i % 2 ? 64 : 1, stats: { deaths: cell === 5 ? 11 : 7, kills: 4, assists: 6, win: i % 2 === 1 } }] })) },
 });
+
+// Like the real client: the first answer per player is given again, whatever range is asked next
+const histories = new Map();
+const cachedHistory = (cell, from, to) => histories.get(cell) || histories.set(cell, historyOf(cell, from, to)).get(cell);
 
 async function startMockLcu({ stepMs = 1500, port = 0, loop = false, quiet = false } = {}) {
   const pems = await selfsigned.generate([{ name: 'commonName', value: '127.0.0.1' }], { days: 30, keySize: 2048 });
@@ -167,8 +171,9 @@ async function startMockLcu({ stepMs = 1500, port = 0, loop = false, quiet = fal
     };
     const actionMatch = req.method === 'PATCH' && /^\/lol-champ-select\/v1\/session\/actions\/(\d+)$/.exec(req.url);
     if (actionMatch) return patchAction(req, res, Number(actionMatch[1]));
-    const player = /^\/lol-(match-history|champion-mastery)\/v1\/.*mock-puuid-(\d)\//.exec(req.url);
-    if (player) return sendJson(player[1] === 'match-history' ? historyOf(Number(player[2])) : [{ championId: 64, championPoints: 90000 }]);
+    const player = /^\/lol-(match-history|champion-mastery)\/v1\/.*mock-puuid-(\d)\/[^?]*(?:\?begIndex=(\d+)&endIndex=(\d+))?/.exec(req.url);
+    if (player) return sendJson(player[1] === 'match-history' ? cachedHistory(Number(player[2]), Number(player[3]), Number(player[4])) : [{ championId: 64, championPoints: 90000 }]);
+    if (/^\/lol-ranked\/v1\/ranked-stats\/mock-puuid-\d$/.test(req.url)) return sendJson({ queueMap: { RANKED_SOLO_5x5: { tier: 'DIAMOND', division: 'II', leaguePoints: 40, wins: 90, losses: 0 } } });
     switch (req.url) {
       case '/lol-summoner/v1/current-summoner':
         return sendJson({ puuid: LOCAL_PUUID, gameName: 'Deneme', tagLine: 'TR1', displayName: 'Deneme' });

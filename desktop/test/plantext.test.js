@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { matchText, focusText, reasonText } = require('../src/renderer/plantext');
+const { matchText, focusText, reasonText, plain, html } = require('../src/renderer/plantext');
 
 const nameOf = (id) => `C${id}`;
 const base = {
@@ -8,7 +8,7 @@ const base = {
   parts: { champions: 0, synergy: 0, matchups: 0, composition: 0 },
   lanes: [], damage: { ours: 0.5, theirs: 0.5 },
 };
-const textOf = (plan, ours = null, theirs = null) => Object.fromEntries(matchText({ plan: { ...base, ...plan }, ours, theirs, nameOf }).map((t) => [t.title, t.text]));
+const textOf = (plan, ours = null, theirs = null) => Object.fromEntries(matchText({ plan: { ...base, ...plan }, ours, theirs, nameOf }).map((t) => [t.title, plain(t.text)]));
 
 test('match text: an even draft says so and claims no edge', () => {
   const t = textOf({});
@@ -49,10 +49,23 @@ test('reasons: champions are named after what they bring', () => {
 });
 
 test('match text: enemy players are told only when there is something to say', () => {
-  const text = (players) => matchText({ plan: base, players, nameOf }).find((t) => t.title === 'Enemy players')?.text;
+  const text = (players) => { const t = matchText({ plan: base, players, nameOf }).find((x) => x.title === 'Enemy players'); return t && plain(t.text); };
   assert.equal(text([]), undefined);
   assert.equal(
     text([{ role: 'top', championId: 1, kinds: ['dies', 'new'], deaths: 9.14 }, { role: 'middle', championId: 2, kinds: ['safe'], deaths: 4 }]),
     'Die often, look for kills: C1 (Top, 9.1). New to their champion, test them early: C1 (Top). Rarely die, do not force it: C2 (Mid, 4.0).',
   );
+});
+
+test('match text: the words that matter are marked, and every mark becomes a tag', () => {
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/'/g, '&#39;');
+  assert.equal(html("{+good} <x> {-bad} {!Kai'Sa}", esc), '<b class="kw up">good</b> &lt;x> <b class="kw down">bad</b> <b class="kw key">Kai&#39;Sa</b>');
+  for (const early of [-3, 0, 3]) for (const later of [-3, 0, 3]) for (const winChance of [0.42, 0.5, 0.58]) for (const k of ['en', 'pk', 'pe', 'pi', 'sp']) {
+    const lanes = [{ role: 'top', ours: 1, theirs: 2, diff: 0.3, call: 'ahead' }, { role: 'middle', ours: 3, theirs: 4, diff: -0.3, call: 'behind' }];
+    const plan = { ...base, winChance, early, later, objectives: early, lanes, damage: { ours: 0.9, theirs: 0.1 }, parts: { champions: 3, synergy: 0, matchups: 2, composition: -2 } };
+    for (const t of matchText({ plan, ours: { plan: k }, theirs: { plan: k }, players: [{ role: 'top', championId: 1, kinds: ['dies', 'new'], deaths: 9 }], nameOf })) {
+      assert.match(t.text, /\{[+\-!]/, t.title);
+      assert.doesNotMatch(html(t.text, esc), /[{}]/, t.text);
+    }
+  }
 });

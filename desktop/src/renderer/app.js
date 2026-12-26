@@ -212,6 +212,7 @@ api.onState((partial) => {
   if (('draft' in partial || 'model' in partial) && S.me) autoSwapPickOrder();
   if (screen !== 'main') return;
   if (tab === 'draft' && ['draft', 'pools', 'lcu', 'lobby', 'teamHistory', 'members', 'model', 'currentBuild', 'applied', 'gameData', 'laneLeads', 'scout', 'lastGame'].some((k) => k in partial)) renderMain();
+  if (tab === 'enemies' && ('scout' in partial || 'model' in partial)) renderMain();
   if (tab === 'team' && ('members' in partial || 'pools' in partial || 'team' in partial || 'me' in partial)) renderMain();
   if (tab === 'champions' && ('playerStats' in partial || 'members' in partial || 'model' in partial)) renderMain();
 });
@@ -283,6 +284,7 @@ const glyph = (name, title) => `<span class="gl" title="${esc(title)}" role="img
 const MENU = [
   { id: 'draft', title: 'Draft', items: [
     { tab: 'draft', label: 'Draft Assistant', icon: 'target' },
+    { tab: 'enemies', label: 'Enemy Players', icon: 'user' },
     { tab: 'pool', label: 'Champion Pool', icon: 'pool' },
   ] },
   { id: 'players', title: 'Statistics', items: [
@@ -507,6 +509,7 @@ function renderMain() {
   // Section name in kanji, page name in English
   const pages = {
     draft: ['ドラフト', 'Draft Assistant'],
+    enemies: ['敵情', 'Enemy Players'],
     champions: ['統計', `Champion Stats · ${sourceName}`],
     team: ['編成', 'Roster'],
     history: ['戦績', 'Match History'],
@@ -523,6 +526,7 @@ function renderMain() {
     lineupPickerCleanup = null;
   }
   if (tab === 'draft') renderDraft();
+  if (tab === 'enemies') renderEnemies();
   if (tab === 'champions') renderChampions();
   if (tab === 'team') renderTeam();
   if (tab === 'history') renderHistory();
@@ -819,16 +823,21 @@ function jungleFocusHtml(allies, enemies, scout) {
   if (!focus) return '';
   const pct = (v) => Math.round(v * 100);
   const [first] = focus.lanes;
-  const trend = { more: 'more than usual', less: 'less than usual' };
   return `
     <div class="plan-block jungle-focus">
       <h4>${roleGlyph('jungle')}Jungle Focus <span>${champImg(focus.jungler, 's')} play towards <b>${PlanText.LANE_NAME[first.lane]}</b></span></h4>
-      ${focus.lanes.map((l) => `
-        <div class="jf-row">
+      ${focus.lanes.map((l) => {
+        const change = pct(l.share) - pct(l.usual);
+        const how = { more: 'up', less: 'down' }[l.trend] || '';
+        return `
+        <div class="jf-row ${how}">
           ${roleGlyph(l.lane)}<b>${PlanText.LANE_NAME[l.lane]}</b>
-          <span class="jf-bar"><i data-w="${pct(l.share)}"></i></span><b class="jf-pct">${pct(l.share)}%</b>
-          <span class="jf-why">${esc([trend[l.trend] ? `${trend[l.trend]} (${pct(l.usual)}%)` : '', ...l.notes.slice(0, 2).map((n) => PlanText.focusText(n, champName))].filter(Boolean).join(' · '))}</span>
-        </div>`).join('')}
+          <span class="jf-bar"><i data-w="${pct(l.share)}"></i><em data-x="${pct(l.usual)}" title="Usual: ${pct(l.usual)}%"></em></span>
+          <b class="jf-pct">${pct(l.share)}%</b>
+          <span class="jf-change"><b>${how === 'up' ? '▲ ' : how === 'down' ? '▼ ' : ''}${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(change)}</b><small>usual ${pct(l.usual)}%</small></span>
+          <span class="jf-why">${esc(l.notes.slice(0, 2).map((n) => PlanText.focusText(n, champName)).filter(Boolean).join(' · '))}</span>
+        </div>`;
+      }).join('')}
     </div>`;
 }
 
@@ -860,7 +869,7 @@ function gamePlanHtml(d) {
     <div class="game-plan">
       <h3 class="sub head-row"><span>Game Plan</span><span class="hint" title="Draft win chance"><b class="${pctClass(chance - 50, E)}">${chance}%</b></span></h3>
       <div class="plan-grid">
-        <dl class="plan-text">${text.map((t) => `<div><dt>${esc(t.title)}</dt><dd>${esc(t.text)}</dd></div>`).join('')}</dl>
+        <dl class="plan-text">${text.map((t) => `<div><dt>${esc(t.title)}</dt><dd>${PlanText.html(t.text, esc)}</dd></div>`).join('')}</dl>
         ${jungleFocusHtml(allies, enemies, scout)}
         <div class="plan-block"><h4>What the draft gives you</h4>${PLAN_PARTS.map(([k, name, label, title]) => iconRow(name, label, title, plan.parts[k])).join('')}</div>
         <div class="plan-block"><h4>When you are strong</h4>
@@ -997,6 +1006,46 @@ function lastGameHtml(g) {
         <div><h3 class="sub">Enemy ${theirAvg !== null ? `<b class="sc sc-${tierOf(theirAvg)}">${theirAvg}</b>` : ''}</h3>${rows(enemies, allies, 'enemy')}</div>
       </div>
     </div>`;
+}
+// ---------- Enemy players ----------
+// The five we play against, from the client once the game has started (main/scout.js). They stay
+// on the page until the next draft. No names: a player is their champion here.
+const TIER_NAME = (t) => t.charAt(0) + t.slice(1).toLowerCase();
+const WR_GAMES = 10; // a win rate over fewer games is shown without a judgment
+const winRate = (r) => Math.round((r.wins / r.games) * 100);
+const wrHtml = (r) => (r.games ? `<b class="wr ${r.games < WR_GAMES ? '' : winRate(r) >= 53 ? 'down' : winRate(r) <= 47 ? 'up' : ''}">${winRate(r)}%</b>` : '<b class="wr">–</b>');
+const compactNumber = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+const SCOUT_TAG = { dies: ['up', 'Dies often'], safe: ['down', 'Rarely dies'], new: ['up', 'New to champion'] };
+function renderEnemies() {
+  const players = Object.entries(S.scout?.players || {}).map(([id, p]) => ({ championId: Number(id), ...p }));
+  if (!players.length) {
+    $view.innerHTML = '<div class="empty-state"><h2>No Enemy Players Yet</h2><p>They appear when the game starts.</p></div>';
+    return;
+  }
+  const roles = Engine.guessRoles({ model: S.model, players: players.map((p) => ({ championId: p.championId, position: '' })) })?.roles || [];
+  players.forEach((p, i) => { p.position = roles[i] || ''; });
+  const order = (p) => ROLES.findIndex(([r]) => r === p.position);
+  players.sort((a, b) => order(a) - order(b));
+  const told = new Map(Engine.scoutEnemies({ model: S.model, scout: S.scout.players, enemies: players }).map((p) => [p.championId, p.kinds]));
+  const myRole = (S.draft || S.lastGame?.draft)?.ally?.find((p) => p.isLocal)?.position;
+  const kda = (r) => (r.games ? `${r.k} / ${r.d} / ${r.a}` : '');
+  const games = (n) => `${n} game${n === 1 ? '' : 's'}`;
+  const rank = (r) => `
+    <div class="en-rank"><small>${r.queue === 'solo' ? 'Solo/Duo' : 'Flex'}</small><b class="tier-${r.tier.toLowerCase()}">${esc(`${TIER_NAME(r.tier)} ${r.division}`.trim())}</b>
+      <span>${r.lp} LP${r.losses === null ? ` · ${r.wins} wins` : `</span><span>${r.wins}W ${r.losses}L · ${winRate({ wins: r.wins, games: r.wins + r.losses })}%`}</span></div>`;
+  $view.innerHTML = `<div class="enemies">${players.map((p) => `
+    <article class="en-card ${p.position && p.position === myRole ? 'lane' : ''}">
+      <div class="en-who">${champImg(p.championId)}<span><b>${esc(champName(p.championId))}</b><small>${p.position ? `${roleGlyph(p.position)}${ROLE_NAME[p.position]}` : ''}</small></span></div>
+      <div class="en-ranks">${p.ranks.map(rank).join('') || '<div class="en-rank"><b>Unranked</b></div>'}</div>
+      ${p.loaded ? `
+      <div class="en-stat"><small>On ${esc(champName(p.championId))}</small>${wrHtml(p.champion)}<span>${games(p.champion.games)}</span><span>${kda(p.champion)}</span></div>
+      <div class="en-stat"><small>All champions</small>${wrHtml(p.recent)}<span>${games(p.recent.games)}</span><span>${kda(p.recent)}</span></div>
+      <div class="en-more">
+        <div class="en-form" title="Last games, newest first">${p.form.map((w) => `<i class="${w ? 'w' : 'l'}">${w ? 'W' : 'L'}</i>`).join('')}</div>
+        <div class="en-top" title="Most played">${p.top.map((t) => `<span>${champImg(t.championId, 's')}<small>${t.games} · ${winRate(t)}%</small></span>`).join('')}</div>
+      </div>` : '<div class="en-wait">Loading games…</div>'}
+      <div class="en-tags">${p.points === null ? '' : `<span class="en-tag" title="Mastery points">${icon('star')}${compactNumber(p.points)}</span>`}${(told.get(p.championId) || []).map((k) => `<span class="en-tag ${SCOUT_TAG[k][0]}">${SCOUT_TAG[k][1]}${k === 'new' ? '' : ` · ${p.deaths.toFixed(1)}`}</span>`).join('')}</div>
+    </article>`).join('')}</div>`;
 }
 // ---------- Lineup roles (lobby / queue) ----------
 // When all five in the party are team members: who should play which role, from the
@@ -1139,13 +1188,6 @@ function renderDraft() {
   // The build for our pick once every champion is locked (sent to the client automatically)
   const buildBlock = local?.locked ? buildHtml() + gamePlanHtml(d) : '';
 
-  // After locking: your pick with its live breakdown
-  let pickRow = '';
-  if (local?.locked) {
-    const ev = Engine.evaluate({ stats: S.stats, model: S.model, championId: local.championId, role, ...draftContext(d, local.cellId), personal: personalOf(S.me?.id, d) });
-    if (ev) pickRow = `<div class="recs pinned">${recRow({ ...ev, inPool: false }, 0, { canHover: false, rank: '✓' })}</div>`;
-  }
-
   // The champion you are hovering, if it is not already in the list
   let hoverRow = '';
   if (local && !local.locked && local.hoverId && !recs.some((r) => r.championId === local.hoverId)) {
@@ -1159,10 +1201,11 @@ function renderDraft() {
     }
   }
 
-  const explanationId = local?.locked ? local.championId : local?.hoverId || recs[0]?.championId;
+  // Once we have locked, the pick's score is in our column: the space goes to the build and the plan
+  const explanationId = local?.locked ? 0 : local?.hoverId || recs[0]?.championId;
   const explanation = explanationId ? Engine.evaluate({
     stats: S.stats, model: S.model, championId: explanationId, role,
-    ...draftContext(d, local?.cellId), lookAhead: !local?.locked, unavailable: blocked,
+    ...draftContext(d, local?.cellId), lookAhead: true, unavailable: blocked,
     personal: personalOf(S.me?.id, d),
   }) : null;
   const explanationBlock = modelExplanation(explanation);
@@ -1170,7 +1213,7 @@ function renderDraft() {
     ? `${tierGrid(recs, { canHover: !!d.myPickActionId, hoverId: local?.hoverId })}${explanationBlock}${hoverRow}`
     : '';
   const recommendationContent = local?.locked
-    ? pickRow + explanationBlock + buildBlock
+    ? buildBlock
     : recs.length
       ? recommendationList
       : poolRule.active && hasStats
@@ -1192,7 +1235,7 @@ function renderDraft() {
         ${compHtml(d)}
         ${pickOrderHtml(d, blocked)}
         <div>
-          <h3 class="sub head-row"><span class="head-ic">${local?.locked ? glyph('pick', 'Locked pick') : role ? roleGlyph(role) : ''}${local?.locked ? 'Your Pick' : `Picks${role ? ` · ${ROLE_NAME[role]}` : ''}`}</span>${local?.locked || !role ? '' : poolSwitchHtml(role)}</h3>
+          ${local?.locked ? '' : `<h3 class="sub head-row"><span class="head-ic">${role ? roleGlyph(role) : ''}Picks${role ? ` · ${ROLE_NAME[role]}` : ''}</span>${role ? poolSwitchHtml(role) : ''}</h3>`}
           ${recommendationContent}
         </div>
       </section>
@@ -1201,6 +1244,7 @@ function renderDraft() {
 
   // Inline style attributes are blocked by the CSP, so bar widths are set here
   for (const bar of $view.querySelectorAll('[data-w]')) bar.style.width = `${bar.dataset.w}%`;
+  for (const mark of $view.querySelectorAll('[data-x]')) mark.style.left = `${mark.dataset.x}%`;
   for (const b of $view.querySelectorAll('[data-pool-mode]')) b.onclick = () => setPoolMode(b.dataset.poolFor, b.dataset.poolMode);
   const poolEdit = $view.querySelector('[data-pool-edit]');
   if (poolEdit) {

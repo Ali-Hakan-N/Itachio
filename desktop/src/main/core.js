@@ -9,7 +9,7 @@ const { parseEndOfGame, parsePlayers } = require('./endofgame');
 globalThis.Recommend = globalThis.Recommend || require('../renderer/recommend');
 const { Engine } = require('../renderer/model');
 const { planItems } = require('./itemplan');
-const { enemiesOf, summarize, historyPath, masteryPath } = require('./scout');
+const { enemiesOf, summarize, historyPath, masteryPath, rankedPath } = require('./scout');
 
 /**
  * What the team's games with one five say about the enemy champions: { championId: [games, our wins] }.
@@ -35,6 +35,7 @@ const SWAP_ACTIONS = new Set(['request', 'accept', 'decline', 'cancel']);
 const SCOUT_TRIES = 20; // the client lists the players a moment after the game starts
 const SCOUT_RETRY_MS = 3000;
 const SCOUT_TIMEOUT_MS = 20000; // the client can take several seconds per player
+const SCOUT_HISTORY_TIMEOUT_MS = 40000; // and about ten for the match history
 const MODEL_CHECK_MS = 10 * 60 * 1000; // how often to look for a newer model
 
 /** The steps of a build published before slots: its path, else its core items and boots */
@@ -70,7 +71,7 @@ class AppCore extends EventEmitter {
       damage: null, // champions' magic share, to choose the build for the enemy team
       responses: null, // how the enemy team changes what is bought (itemplan.js)
       laneLeads: null, // what a won lane is worth per champion, for the jungle focus
-      scout: null, // { gameId, players: { championId: { games, deaths, points } } } of the enemy players, see scout.js
+      scout: null, // { gameId, players: { championId: summarize() } } of the enemy players, see scout.js
       gameData: null, // rune and summoner spell names and icons
       applied: null, // { gameId, championId, bucket, parts: { runes, items, spells } } what was sent to the client
       currentBuild: null, // buildFor() of the current draft, for the UI
@@ -295,8 +296,9 @@ class AppCore extends EventEmitter {
     }
   }
 
-  // The enemy players' last games, for the game plan: read once the game has started, one
-  // player after the other (the client times out on several at once), shown as they come in
+  // The enemy players, for the game plan and their own page: read once the game has started, one
+  // request after the other (the client times out on several at once), shown as they come in.
+  // Everyone's rank and mastery first (at once), then their last games, then the long history.
   async #scout() {
     const gameId = this.state.draft?.gameId;
     if (!gameId || this.scouting === gameId) return;
@@ -309,14 +311,24 @@ class AppCore extends EventEmitter {
       if (enemies.length) break;
       await new Promise((r) => setTimeout(r, SCOUT_RETRY_MS).unref?.());
     }
+    const ask = (path, ms = SCOUT_TIMEOUT_MS) => this.lcu.get(path, ms).catch(() => null);
+    const raw = new Map(enemies.map((e) => [e.championId, { championId: e.championId, history: null, mastery: null, ranked: null }]));
     const players = {};
+    const show = (championId) => {
+      players[championId] = summarize(raw.get(championId));
+      if (here()) this.#emit({ scout: { gameId, players: { ...players } } });
+    };
     for (const { puuid, championId } of enemies) {
       if (!here()) return;
-      const ask = (path) => this.lcu.get(path, SCOUT_TIMEOUT_MS).catch(() => null);
-      const mastery = await ask(masteryPath(puuid));
-      const history = (await ask(historyPath(puuid))) || (await ask(historyPath(puuid)));
-      players[championId] = summarize(history, mastery, championId);
-      if (here()) this.#emit({ scout: { gameId, players: { ...players } } });
+      Object.assign(raw.get(championId), { mastery: await ask(masteryPath(puuid)), ranked: await ask(rankedPath(puuid)) });
+      show(championId);
+    }
+    const history = (puuid) => ask(historyPath(puuid), SCOUT_HISTORY_TIMEOUT_MS);
+    for (const { puuid, championId } of enemies) {
+      if (!here()) return;
+      const answer = (await history(puuid)) || (await history(puuid));
+      raw.get(championId).history = answer?.games?.games || [];
+      show(championId);
     }
     this.log.info?.('scout', `${enemies.length} enemy players, ${Object.values(players).filter((p) => p.games).length} with games`);
   }
