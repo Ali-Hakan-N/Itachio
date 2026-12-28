@@ -44,6 +44,17 @@ test('a previous-patch model starts with zero active-patch matches and the new p
   assert.equal(loaded.patchStartedAt, '2026-11-01T00:00:00.000Z');
 });
 
+test('Data Dragon names the patch 16.24.1, the model 16.24: the same patch, its matches count', async () => {
+  const query = (table) => {
+    const q = {
+      select: () => q, order: () => q, limit: () => q, eq: () => q,
+      maybeSingle: async () => ({ data: table === 'model_snapshots' ? { id: 9, data: { patch: '16.24', patchMatches: 300000 } } : { value: '16.24.1', updated_at: '2026-12-28T06:00:00.000Z' }, error: null }),
+    };
+    return q;
+  };
+  assert.equal((await new DataStore({ client: { from: query } }).loadModel()).patchMatches, 300000);
+});
+
 test('password reset email uses the app recovery callback', async () => {
   let call;
   const store = storeWith({

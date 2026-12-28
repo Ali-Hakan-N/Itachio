@@ -58,6 +58,20 @@
 // in proportion to the evidence: games / (games + the strength layer's prior in
 // pseudo-games, tuned on held-out matches).
 //
+// Situation before strength: a pick is suggested for what it does in this draft more than for
+// being strong everywhere, or the same few champions lead every list. As the board fills
+// (SITUATION_FULL picks: fully), the part of a strength above average counts less, down to
+// STRENGTH_LATE; below average it counts in full, so weak and off-role picks gain nothing.
+// Synergy and matchups count SITUATION_GAIN for what is particular to these allies and enemies;
+// what a champion has with everyone (usualPairs) is part of being strong everywhere. What the
+// team lacks (CC, frontline, engage...) and its plan count at least SITUATION_FLOOR times what
+// was set by hand, even where results give them less, and the plan mostly for filling what is
+// missing (SITUATION_PLAN). These two are measured against what the same champion gives a usual
+// team (usualFit): a tank gains where frontline is missing and loses where there is enough,
+// instead of gaining in every draft for being a tank. This is a choice of what to suggest, not
+// a prediction: win chance, game plan, bans and the terms the collector measures (draftTerms)
+// do not use it.
+//
 // Relative to a typical pick: every term that depends on the board (synergy with the
 // allies, matchups against the enemies, the enemy's answers) is measured against the
 // popularity-weighted average of the same terms over the champions usually played in
@@ -130,6 +144,14 @@
   const POOL_DEPTH = 0.3; // standard deviations between a deep and a shallow pool on the role
   const NEW_ROLE = 0.5; // standard deviations lost on a role a known player never plays
   const ROLE_CHOICE = 0.3; // standard deviations for the roles a player chose (Team tab) or queued for
+  // Situation before strength (see above), for pick scores only
+  const SITUATION_FULL = 5; // picks on the board, both teams, from which the draft is clear
+  const STRENGTH_LATE = 0.5; // share of an above-average strength that still counts then
+  const SITUATION_GAIN = 1.5; // synergy with the allies and matchups against the enemies
+  const SITUATION_FLOOR = { needs: 0.5, plan: 1.2 }; // least multiplier of these hand-set terms
+  const SITUATION_PLAN = { planSd: 0.2, fillSd: 1 }; // more of the same plan, and what it still lacks (Traits.planSupport)
+  const USUAL_TEAMS = 24; // typical teams a champion's usual fit is averaged over
+  const YOUNG_PATCH_MATCHES = 50000; // matches of a patch that make its start date irrelevant
   const ROLE_EVIDENCE_GAMES = 250; // games of a champion in a role at which the model is trusted about 63% on it
   // Points of exposure to a counter while the opponent is unseen: every role wants to answer. Support
   // and bot are the ones to pick blind, then jungle; top and mid only when nothing else is left
@@ -451,19 +473,89 @@
   }
 
   // Composition rules of a team (damage split, frontline, CC, engage, one plan), as a loss in logit
-  function teamFit(ix, ids) {
+  function teamFit(ix, ids, floor = 0) {
     if (!Traits || ix.heuristics === false) return { penalty: 0, lacking: [] };
     const fit = Traits.teamFit(ids.map((id) => ({ id, tag: ix.tags.get(id) })));
     const damage = W.terms.damage * fit.damage;
-    const needs = W.terms.needs * fit.needs;
+    const needs = Math.max(W.terms.needs, floor) * fit.needs;
     const coherence = W.terms.coherence * fit.coherence;
     return { ...fit, damage, needs, coherence, penalty: damage + needs + coherence };
   }
 
   // How much a candidate supports the plan its allies are building, as a gain in logit
-  function planFit(ix, allyIds, id) {
+  function planFit(ix, allyIds, id, situational = false) {
     if (!Traits || ix.heuristics === false) return 0;
-    return W.terms.plan * ix.sd * Traits.planSupport(allyIds.map((a) => ({ id: a, tag: ix.tags.get(a) })), { id, tag: ix.tags.get(id) });
+    const weight = situational ? Math.max(W.terms.plan, SITUATION_FLOOR.plan) : W.terms.plan;
+    return weight * ix.sd * Traits.planSupport(allyIds.map((a) => ({ id: a, tag: ix.tags.get(a) })), { id, tag: ix.tags.get(id) }, situational ? SITUATION_PLAN : {});
+  }
+
+  // A champion's synergy with one usual ally and its matchup against one usual enemy, in log-odds:
+  // averages over the picks of the other roles (allies) and of all roles (enemies), by popularity
+  function usualPairs(ix, championId, r) {
+    ix.usualPairs ||= new Map();
+    const key = `${championId}:${r}`;
+    let out = ix.usualPairs.get(key);
+    if (!out) {
+      const sum = { syn: 0, mu: 0, allies: 0, enemies: 0 };
+      for (const [k, p] of ix.pickChance) {
+        const [y, q] = k.split(':').map(Number);
+        if (y === championId) continue;
+        sum.mu += p * matchup(ix, championId, r, y, q);
+        sum.enemies += p;
+        if (q === r) continue;
+        sum.syn += p * synergy(ix, championId, r, y, q);
+        sum.allies += p;
+      }
+      out = { synergy: sum.allies ? sum.syn / sum.allies : 0, matchup: sum.enemies ? sum.mu / sum.enemies : 0 };
+      ix.usualPairs.set(key, out);
+    }
+    return out;
+  }
+
+  // Typical teams of n allies for a champion in role r: drawn by popularity in the other roles,
+  // always the same ones for a model
+  function usualTeams(ix, r, n) {
+    ix.usualTeams ||= new Map();
+    const key = `${r}:${n}`;
+    if (ix.usualTeams.has(key)) return ix.usualTeams.get(key);
+    const pools = [0, 1, 2, 3, 4].filter((q) => q !== r).map((q) => {
+      const list = [...ix.pickChance].filter(([k]) => Number(k.split(':')[1]) === q).map(([k, p]) => ({ id: Number(k.split(':')[0]), p }));
+      return { list, sum: list.reduce((a, x) => a + x.p, 0) };
+    });
+    const teams = [];
+    let seed = 1 + r * 5 + n;
+    const next = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    for (let i = 0; i < 5; i++) next(); // the first numbers of a small seed are small
+    if (pools.every((x) => x.sum > 0)) {
+      for (let t = 0; t < USUAL_TEAMS; t++) {
+        const team = [];
+        for (let i = 0; i < n; i++) {
+          const { list, sum } = pools[(t + i) % 4];
+          let x = next() * sum;
+          team.push((list.find((c) => (x -= c.p) <= 0) || list[list.length - 1]).id);
+        }
+        teams.push(team);
+      }
+    }
+    ix.usualTeams.set(key, teams);
+    return teams;
+  }
+
+  // What the champion's needs and plan terms are worth on a usual team of n allies, in log-odds
+  function usualFit(ix, championId, r, n) {
+    ix.usualFit ||= new Map();
+    const key = `${championId}:${r}:${n}`;
+    let out = ix.usualFit.get(key);
+    if (!out) {
+      const teams = n ? usualTeams(ix, r, n).filter((t) => !t.includes(championId)) : [];
+      out = { needs: 0, plan: 0 };
+      for (const t of teams) {
+        out.needs -= (ix.sd * teamFit(ix, [...t, championId], SITUATION_FLOOR.needs).needs || 0) / teams.length;
+        out.plan += planFit(ix, t, championId, true) / teams.length;
+      }
+      ix.usualFit.set(key, out);
+    }
+    return out;
   }
 
   // Style of a team: the sum of its champions' style numbers, plus an expected future part
@@ -570,26 +662,35 @@
   }
 
   // future: { allyStyle, enemyStyle } expected styles of the picks still to come (or null)
-  function scoreOne(ix, championId, r, allies, enemies, future = null) {
+  // situational: put the situation before strength (see above); off for bans
+  function scoreOne(ix, championId, r, allies, enemies, future = null, situational = false) {
     const self = `${championId}:${r}`;
     const e = ix.champ.get(self);
     const share = e ? e.share : 0;
     const doubt = doubtOf(ix, e, r);
-    const base = (e ? e.w : 0) + ix.off[r] * -Math.log(Math.max(share, ix.floor)) - ix.center - doubt;
+    const pairs = situational ? usualPairs(ix, championId, r) : { synergy: 0, matchup: 0 };
+    const withAll = pairs.synergy * allies.length + pairs.matchup * enemies.length;
+    const strength = (e ? e.w : 0) + ix.off[r] * -Math.log(Math.max(share, ix.floor)) - ix.center;
+    const known = situational ? Math.min(1, (allies.length + enemies.length) / SITUATION_FULL) : 0;
+    const counted = (x) => (x > 0 ? x * (1 - (1 - STRENGTH_LATE) * known) : x);
+    const base = counted(strength) - doubt;
+    const gain = situational ? SITUATION_GAIN : 1;
     const tag = ix.tags.get(championId) || 'None';
     // Champions never seen in this role have no standard error: treat them as very unsure
     let variance = e ? e.se * e.se : 1;
 
-    let syn = 0;
+    // What it has with everyone goes with its strength, but is a board term like the rest of
+    // the pairs: typical() takes the average pick's off
+    let syn = counted(strength + withAll) - counted(strength);
     const allyHits = [];
     for (const p of allies.map(asPick)) {
       if (p.championId === championId) continue;
       const ra = roleIndex(ix, p.championId, p.position);
       const explicit = ra === null ? null : ix.syn.get(`${championId}:${r}:${p.championId}:${ra}`);
       if (explicit) variance += explicit.se * explicit.se;
-      const v = ra === null
+      const v = gain * ((ra === null
         ? ix.ts.get(`${tag}:${ix.tags.get(p.championId) || 'None'}`) || 0
-        : synergy(ix, championId, r, p.championId, ra);
+        : synergy(ix, championId, r, p.championId, ra)) - pairs.synergy);
       syn += v;
       if (v) allyHits.push({ championId: p.championId, value: v });
     }
@@ -613,6 +714,7 @@
         expectedMatchup += value;
         if (enemyRole === r) laneMatchup += value;
       }
+      expectedMatchup = gain * (expectedMatchup - pairs.matchup);
       mu += expectedMatchup;
       const inLane = roleProbabilities.get(r) || 0;
       laneKnown += inLane;
@@ -626,7 +728,7 @@
     }
 
     const ourIds = [...allies.map((p) => asPick(p).championId).filter((id) => id && id !== championId), championId];
-    const fit = teamFit(ix, ourIds);
+    const fit = teamFit(ix, ourIds, situational ? SITUATION_FLOOR.needs : 0);
     const learned = (ix.comp
       ? compValue(
           ix,
@@ -637,8 +739,9 @@
       : 0) + pillarValue(ix,
         [...allies.map((p) => asPick(p).championId).filter((id) => id !== championId), championId],
         enemies.map((p) => asPick(p).championId));
-    const plan = planFit(ix, ourIds.slice(0, -1), championId);
-    const comp = -ix.sd * fit.penalty + learned + plan;
+    const plan = planFit(ix, ourIds.slice(0, -1), championId, situational);
+    const usual = situational ? usualFit(ix, championId, r, Math.min(4, ourIds.length - 1)) : { needs: 0, plan: 0 };
+    const comp = -ix.sd * fit.penalty - usual.needs + learned + plan - usual.plan;
 
     // Countered (see COUNTER_CALL): the lane loss beyond the threshold and the lost matchup cost
     // extra; what the pick does for the composition makes up for a part at most
@@ -663,11 +766,11 @@
       lane: Math.round(score - toScore(ix, before)),
       score: Math.round(score),
       logit,
-      baseLogit: base,
+      baseLogit: strength - doubt, // before the board; what the board takes off a strength is a board term
       // The logit as its parts (they add up to it once finalRow and personalize are done)
       parts: {
-        strength: base, synergy: syn, matchup: mu, learned, plan,
-        damage: -ix.sd * (fit.damage || 0), needs: -ix.sd * (fit.needs || 0), coherence: -ix.sd * (fit.coherence || 0),
+        strength: base, synergy: syn, matchup: mu, learned, plan: plan - usual.plan,
+        damage: -ix.sd * (fit.damage || 0), needs: -ix.sd * (fit.needs || 0) - usual.needs, coherence: -ix.sd * (fit.coherence || 0),
         lane: -lanePenalty, typical: 0, ahead: 0, exposure: 0, personal: 0,
       },
       lacking: fit.lacking || [],
@@ -804,7 +907,7 @@
    * future picks and its exposure to the enemy's answers.
    */
   function assess(ix, championId, r, allies, enemies, rest) {
-    const row = scoreOne(ix, championId, r, allies, enemies, rest ? rest.future : null);
+    const row = scoreOne(ix, championId, r, allies, enemies, rest ? rest.future : null, true);
     if (!rest) return { row, ahead: 0, exposure: 0 };
     return { row, ahead: futureSynergy(ix, championId, r, rest.allyOpen), exposure: exposure(ix, championId, r, rest.enemyOpen, rest.answerShare) };
   }
@@ -1689,7 +1792,7 @@
     const matches = Number(model?.patchMatches);
     if (!Number.isFinite(matches)) return 1;
     const patchStartedAt = Date.parse(model.patchStartedAt || '');
-    if (Number.isFinite(patchStartedAt) && Math.max(0, Date.now() - patchStartedAt) < 48 * 60 * 60 * 1000) return 0.25;
+    if (matches < YOUNG_PATCH_MATCHES && Number.isFinite(patchStartedAt) && Math.max(0, Date.now() - patchStartedAt) < 48 * 60 * 60 * 1000) return 0.25;
     return 0.25 + 0.75 * Math.min(1, Math.max(0, matches) / 10000);
   }
 

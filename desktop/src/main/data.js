@@ -277,7 +277,9 @@ class DataStore {
       this.client.from('app_meta').select('value').eq('key', 'learned_weights').maybeSingle().then(check).then((r) => (r ? JSON.parse(r.value) : null)).catch(() => null),
     ]);
     if (!row?.data) return null;
-    const samePatch = !currentPatch?.value || currentPatch.value === row.data.patch;
+    // Data Dragon says 16.24.1 where the model says 16.24: the same patch
+    const minor = (p) => String(p || '').split('.').slice(0, 2).join('.');
+    const samePatch = !currentPatch?.value || minor(currentPatch.value) === minor(row.data.patch);
     return {
       ...row.data,
       learned,

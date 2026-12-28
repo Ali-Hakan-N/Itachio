@@ -95,7 +95,7 @@ test('team synergy nudges a flex champion toward compatible roles without fixing
 test('class pairs give unseen pairs a small effect', () => {
   // no direct weight for 2 top against 3 mid, but Fighter vs Mage has one
   const vs = evaluate({ model, championId: 2, role: 'top', enemies: [{ championId: 3, position: 'middle' }] });
-  assert.ok(vs.score > 50 && vs.score < 55);
+  assert.ok(vs.score > 50 && vs.score < 60);
 });
 
 test('the scale is fixed: a champion scores the same no matter what else is listed', () => {
@@ -307,11 +307,14 @@ test('roles: known roles kept, the others guessed from where champions are playe
 });
 
 test('relative to a typical pick: board terms that lift every champion do not lift the scores', () => {
-  // Every top gets the same synergy with the support: scores stay where they were
+  // Every top gets the same synergy with the support: the list does not go up. The strong one
+  // only comes closer to the average one, which stays (situation before strength)
   const m = { ...model, matches: 1000, syn: [1, 2, 3].map((c) => [c, 0, 5, 4, 0.2]) };
   const empty = recommend({ model: m, role: 'top' });
   const withSupport = recommend({ model: m, role: 'top', allies: [{ championId: 5, position: 'utility' }] });
-  for (const id of [1, 2]) assert.equal(withSupport.find((x) => x.championId === id).score, empty.find((x) => x.championId === id).score);
+  const move = (id) => withSupport.find((x) => x.championId === id).score - empty.find((x) => x.championId === id).score;
+  assert.ok(move(1) <= 0 && move(1) >= -4, `strong ${move(1)}`);
+  assert.ok(Math.abs(move(2)) <= 2, `average ${move(2)}`);
   // A synergy only one of them has still moves it up
   // Another popular support makes 5 an open question until it is picked
   const one = { ...m, champ: { ...m.champ, '7:4': [0, 2000, 1] }, syn: [[2, 0, 5, 4, 0.2]] };
@@ -691,14 +694,18 @@ test('learned weights: they replace the hand-set ones that come with the model, 
   // Four marksmen next to a fifth: all physical damage, no frontline
   const four = [9011, 9012, 9013, 9014].map((championId, i) => ({ championId, position: ['jungle', 'middle', 'bottom', 'utility'][i] }));
   const tagged = { ...model, heuristics: true, tags: { ...model.tags, 1: 'Marksman', 9011: 'Marksman', 9012: 'Marksman', 9013: 'Marksman', 9014: 'Marksman' } };
+  const partsOf = (m) => evaluate({ model: m, championId: 1, role: 'top', allies: four }).parts;
   const damageOf = (m) => {
-    const { damage, needs } = evaluate({ model: m, championId: 1, role: 'top', allies: four }).parts;
+    const { damage, needs } = partsOf(m);
     return damage + needs;
   };
   const written = damageOf(tagged);
   assert.ok(written < 0);
   const off = damageOf({ ...tagged, learned: { terms: { damage: { value: 0 }, needs: { value: 0 } } } });
-  assert.equal(Math.abs(off), 0, 'a term that says nothing about winning is gone');
+  const none = partsOf({ ...tagged, learned: { terms: { damage: { value: 0 }, needs: { value: 0 } } } });
+  assert.equal(Math.abs(none.damage), 0, 'a term that says nothing about winning is gone');
+  // What the team lacks keeps a part of its hand-set weight in the suggestions
+  assert.ok(none.needs < 0 && none.needs > partsOf(tagged).needs && off > written);
   const twice = damageOf({ ...tagged, learned: { terms: { damage: { value: 2 }, needs: { value: 2 }, pairs: { value: 'x' } } } });
   assert.ok(Math.abs(twice - 2 * written) < 1e-9);
   assert.equal(damageOf(tagged), written, 'a model without learned weights scores as before');
@@ -712,4 +719,42 @@ test('player score: play on the champion moves it, few games stay near the middl
   assert.ok(Math.abs(score(rec(1, 1, 2)) - 50) < 40 && score(rec(1, 1, 2)) < score(rec(30, 20, 1.2)));
   assert.equal(score(rec(0, 0, null), rec(2, 1, 0.4)), null);
   assert.equal(Engine.playerScore(null, 'top'), null);
+});
+
+test('situation before strength: an always strong champion leads by less once the board fills', () => {
+  const lead = (allies, enemies) => {
+    const rec = recommend({ model, role: 'top', allies, enemies });
+    return rec.find((x) => x.championId === 1).score - rec.find((x) => x.championId === 2).score;
+  };
+  const allies = [{ championId: 4, position: 'bottom' }, { championId: 5, position: 'utility' }];
+  const enemies = [{ championId: 104, position: 'bottom' }, { championId: 105, position: 'utility' }, { championId: 101, position: 'jungle' }];
+  assert.ok(lead([], []) > lead(allies, []));
+  assert.ok(lead(allies, []) > lead(allies, enemies));
+  assert.ok(lead(allies, enemies) > 0, 'strength still counts');
+});
+
+test('situation before strength: a tank gains where frontline and CC are missing, not in every draft', () => {
+  const { BY_NAME } = require('../src/renderer/traits');
+  const id = (name) => BY_NAME.get(name);
+  const picks = { top: ['Ornn', 'Jayce'], jungle: ['Sejuani', 'Kindred', 'Nidalee'], middle: ['Galio', 'Zed', 'Xerath'], bottom: ['Ezreal', 'Jinx'], utility: ['Leona', 'Lux'] };
+  const roles = Object.keys(picks);
+  const champ = Object.fromEntries(roles.flatMap((role, r) => picks[role].map((n) => [`${id(n)}:${r}`, [0, 500, 1, 0.01]])));
+  // Results give these terms nothing; the suggestions keep them
+  const m = { shareFloor: 0.002, off: [0, 0, 0, 0, 0], champ, tags: {}, matches: 1000, learned: { terms: { needs: { value: 0 }, plan: { value: 0 }, pairs: { value: 0 }, damage: { value: 0 } } } };
+  const fitOf = (names) => {
+    const { needs, plan } = evaluate({ model: m, championId: id('Ornn'), role: 'top', allies: names.map((n, i) => ({ championId: id(n), position: roles[i + 1] })) }).parts;
+    return needs + plan;
+  };
+  const missing = fitOf(['Kindred', 'Zed', 'Ezreal', 'Lux']);
+  const enough = fitOf(['Sejuani', 'Galio', 'Jinx', 'Leona']);
+  assert.ok(missing - enough > 0.02, `missing ${missing}, enough ${enough}`);
+  assert.ok(enough < 0, `enough ${enough}`);
+});
+
+test('a patch with many matches is trusted however recent its date is', () => {
+  const stats = { meta: [{ champion_id: 1, role: 'top', score: 80, source: 'metasrc' }], synergy: [], matchup: [] };
+  const now = { ...model, matches: 300000, syn: Array(200).fill([]), vs: Array(200).fill([]), patchStartedAt: new Date().toISOString() };
+  const share = (patchMatches) => Engine.evaluate({ stats, model: { ...now, patchMatches }, championId: 1, role: 'top' }).weights.model;
+  assert.ok(share(10000) < 0.3);
+  assert.equal(share(300000), 1);
 });

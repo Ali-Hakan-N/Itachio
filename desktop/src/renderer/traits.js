@@ -475,8 +475,9 @@ Orianna MonkeyKing 3
    * much of its kit is the plan's own (poke for a poke team) and how much of what the plan
    * still lacks (frontline, CC, engage...) it brings. Counts more as the plan gets clearer
    * (one pick: a third, three or more: fully). Unrelated picks get none of it.
+   * planSd, fillSd: what each of the two parts is worth.
    */
-  function planSupport(allies, candidate) {
+  function planSupport(allies, candidate, { planSd = PLAN_SD, fillSd = FILL_SD } = {}) {
     const list = allies.filter((m) => m && m.id);
     if (!list.length || !candidate?.id) return 0;
     const { info } = teamFit(list);
@@ -491,7 +492,7 @@ Orianna MonkeyKing 3
       filled += WEIGHT[k] * Math.min(1, c[k] / Math.max(1, left));
     }
     const trust = Math.min(1, list.length / 3);
-    return trust * (PLAN_SD * alignment + FILL_SD * (weight ? filled / weight : 0));
+    return trust * (planSd * alignment + fillSd * (weight ? filled / weight : 0));
   }
 
   const isCarry = (c) => c.sc >= 3 && c.fr <= 1 && c.pe < 2; // scales, and fights from behind the others
